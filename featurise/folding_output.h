@@ -73,6 +73,8 @@ inline void publishCif(Block& predicted, const Json& job, const std::map<std::st
   if (predicted.count("struct_conn")) {
     // Ordinary polymer links are implicit in the sequence. Use job positions,
     // not authored-number adjacency; nonconsecutive and cyclic links remain.
+    // Structural neighbors can span crop gaps: only declared edges become implicit.
+    const auto* topology = job.get("_bondsAreTopology");
     std::set<Edge> backbone;
     for (const auto& entry : job.get("sequences")->a) {
       const auto& [kind, body] = entry.o.at(0);
@@ -107,7 +109,8 @@ inline void publishCif(Block& predicted, const Json& job, const std::map<std::st
       }
       auto& type = links.at("conn_type_id")[i];
       const auto& order = links.at("pdbx_value_order")[i];
-      if (type == "covale" && backbone.count(edge(a,b)) && (absent(order) || upper(order) == "SING")) continue;
+      if (type == "covale" && backbone.count(edge(a,b)) && (absent(order) || upper(order) == "SING") &&
+          (!topology || !topology->b || it != declared.end())) continue;
       auto cysteineSulfur = [&](const Endpoint& atom) {
         return std::get<2>(atom) == "SG" && at(sites, "label_comp_id", atoms.at(atom)) == "CYS" &&
                at(sites, "type_symbol", atoms.at(atom)) == "S";

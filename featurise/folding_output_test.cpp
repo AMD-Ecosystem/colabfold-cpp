@@ -42,12 +42,36 @@ int main() {
     link("non_single", {"X",101,"C"}, {"X",205,"N"}, "doub");
     link("phosphodiester", {"Z",1,"O3'"}, {"Z",6,"P"});
     link("rna_cycle", {"Z",30,"O3'"}, {"Z",1,"P"});
+    const auto raw = output;
     publishCif(output, job, {{"X","X"},{"Y","Y"},{"Z","Z"}});
     const std::vector<std::string> expected{"cycle","gap","crosschain","disulfide","crosschain_disulfide","non_single","rna_cycle"};
     if (output.at("struct_conn").at("id") != expected || output.at("atom_site") != originalSites)
       throw std::runtime_error("Unexpected connection filtering or changed atom data");
     if (output.at("struct_conn").at("conn_type_id") != std::vector<std::string>{"covale","covale","covale","disulf","disulf","covale","covale"})
       throw std::runtime_error("Incorrect disulfide classification");
+    // A cropped structural chain can have adjacent positions without a bond.
+    // Keep an unexpected native edge visible instead of making it implicit.
+    auto structural = job;
+    field(structural, "_bondsAreTopology") = boolean(true);
+    field(structural, "bondedAtomPairs") = json(R"([[["X",2,"C"],["X",3,"N"]],[["Z",1,"O3'"],["Z",2,"P"]]])");
+    auto normalized = raw;
+    publishCif(normalized, structural, {{"X","X"},{"Y","Y"},{"Z","Z"}});
+    auto structuralExpected = expected;
+    structuralExpected.insert(structuralExpected.begin(), "peptide");
+    if (normalized.at("struct_conn").at("id") != structuralExpected || normalized.at("atom_site") != originalSites)
+      throw std::runtime_error("Unexpected structural backbone edge was hidden");
+    const auto structuralOnce = normalized;
+    publishCif(normalized, structural, {{"X","X"},{"Y","Y"},{"Z","Z"}});
+    if (normalized != structuralOnce) throw std::runtime_error("Structural publication is not idempotent");
+    auto implicit = raw;
+    implicit.erase("struct_conn");
+    publishCif(implicit, structural, {{"X","X"},{"Y","Y"},{"Z","Z"}});
+    if (implicit.at("atom_site") != originalSites || implicit.count("struct_conn"))
+      throw std::runtime_error("Atom-only structural output changed");
+    field(structural, "_bondsAreTopology") = boolean(false);
+    normalized = raw;
+    publishCif(normalized, structural, {{"X","X"},{"Y","Y"},{"Z","Z"}});
+    if (normalized != output) throw std::runtime_error("Ordinary JSON publication changed");
     // Repeated finalization must be stable; an all-backbone table is omitted.
     const auto once = output;
     publishCif(output, job, {{"X","X"},{"Y","Y"},{"Z","Z"}});
