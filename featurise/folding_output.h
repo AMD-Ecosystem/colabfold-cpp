@@ -127,11 +127,13 @@ inline void publishCif(Block& predicted, const Json& job, const std::map<std::st
     }
     if (keep.empty()) predicted.erase("struct_conn");
     // Keep any pre-existing type definitions, adding only types now present.
-    auto& type = predicted["struct_conn_type"];
-    auto& known = type["id"];
-    for (const auto& k : kinds) if (std::find(known.begin(), known.end(), k) == known.end()) {
-      for (auto& [col, vals] : type) if (col != "id") vals.push_back("?");
-      known.push_back(k);
+    if (!kinds.empty()) {
+      auto& type = predicted["struct_conn_type"];
+      auto& known = type["id"];
+      for (const auto& k : kinds) if (std::find(known.begin(), known.end(), k) == known.end()) {
+        for (auto& [col, vals] : type) if (col != "id") vals.push_back("?");
+        known.push_back(k);
+      }
     }
   }
   if (const auto* user = job.get("userCCD"); user && user->isString()) {
@@ -328,8 +330,18 @@ inline void restoreAnnotations(Block& predicted, const Block& source, const Json
   }
 }
 
-inline void finalize(const fs::path& source, const fs::path& output, const std::string& model, const std::string& physicalityMode = "high_quality") {
-  const auto job = json(read(source));
+inline std::map<std::string,std::string> mapChains(const std::vector<std::string>& native, const Json& job, const std::string& model) {
+  const auto requested = orderedChains(job);
+  if (native.size() != requested.size()) throw std::runtime_error("Native output chain count does not match the request");
+  std::map<std::string,std::string> chains;
+  for (size_t c = 0; c < native.size(); ++c) chains[native[c]] = model == "bioemu2" ? native[c] : requested[c];
+  if (model == "bioemu2") for (const auto& id : native)
+    if (std::find(requested.begin(), requested.end(), id) == requested.end()) throw std::runtime_error("Unexpected BioEmu chain ID");
+  return chains;
+}
+
+inline void finalizeOne(const Json& job, const Block* annotationSource, const Json* bioemuRef,
+                        const fs::path& output, const std::string& model, const std::string& physicalityMode = "high_quality") {
   auto predicted = cif(read(output));
   const fs::path stem = output.parent_path() / output.stem();
   const fs::path fullPath = stem.string() + "_confidences.json", summaryPath = stem.string() + "_summary_confidences.json";
@@ -341,14 +353,8 @@ inline void finalize(const fs::path& source, const fs::path& output, const std::
     const auto id = string(&c, "token chain");
     if (std::find(native.begin(), native.end(), id) == native.end()) native.push_back(id);
   }
-  const auto requested = orderedChains(job);
-  if (native.size() != requested.size()) throw std::runtime_error("Native output chain count does not match the request");
-  std::map<std::string,std::string> chains;
-  for (size_t c = 0; c < native.size(); ++c) chains[native[c]] = model == "bioemu2" ? native[c] : requested[c];
-  if (model == "bioemu2") for (const auto& id : native)
-    if (std::find(requested.begin(), requested.end(), id) == requested.end()) throw std::runtime_error("Unexpected BioEmu chain ID");
+  const auto chains = mapChains(native, job, model);
   publishCif(predicted, job, chains);
-  const auto annotationSource = source.parent_path() / "annotation_source.cif";
   for (auto& c : tokens.a) c.s = chains.at(c.s);
   auto& resids = field(full, "token_res_ids");
   if (!resids.isArray() || resids.a.size() != tokens.a.size()) throw std::runtime_error("Token residue identities have the wrong length");
@@ -375,8 +381,7 @@ inline void finalize(const fs::path& source, const fs::path& output, const std::
   aggregate(summary, full, model != "bioemu2");
   Json physicality;
   if (model == "bioemu2") {
-    const auto reference = json(read(source.parent_path() / "confidence.template.json"));
-    const auto* topology = reference.get("physicality");
+    const auto* topology = bioemuRef ? bioemuRef->get("physicality") : nullptr;
     if (!topology) throw std::runtime_error("Native BioEmu2 input lacks expected physicality topology; rebuild its featurizer");
     std::map<Endpoint,bioemu2::physicality::Point> emitted;
     for (size_t i=0;i<sites.at("id").size();++i)
@@ -391,10 +396,147 @@ inline void finalize(const fs::path& source, const fs::path& output, const std::
   }
   // Confidence and physicality describe predicted atoms only. An unresolved
   // canonical terminal OXT can still retain its authored annotation endpoint.
-  if (fs::exists(annotationSource)) restoreAnnotations(predicted, cif(read(annotationSource)), job);
+  if (annotationSource) restoreAnnotations(predicted, *annotationSource, job);
   // Validate everything before replacing any native output.
   const auto cifText = serialize(predicted), fullText = dump(full), summaryText = dump(summary);
   write(output, cifText); write(fullPath, fullText); write(summaryPath, summaryText);
   if(model=="bioemu2") write(stem.string()+"_physicality.json",dump(physicality));
+}
+
+// Finalize a BioEmu2 ensemble sidecar CIF (<stem>_sample-<k>.cif), which has no per-sample confidence JSON.
+inline void finalizeCifOnly(const Json& job, const Block* annotationSource, const fs::path& output, const std::string& model) {
+  auto predicted = cif(read(output));
+  const auto& sites = predicted.at("atom_site");
+  std::vector<std::string> native;
+  for (const auto& c : sites.at("label_asym_id"))
+    if (std::find(native.begin(), native.end(), c) == native.end()) native.push_back(c);
+  publishCif(predicted, job, mapChains(native, job, model));
+  if (annotationSource) restoreAnnotations(predicted, *annotationSource, job);
+  write(output, serialize(predicted));
+}
+
+inline void finalize(const fs::path& source, const fs::path& output, const std::string& model, const std::string& physicalityMode = "high_quality") {
+  const auto job = json(read(source));
+  const auto annPath = source.parent_path() / "annotation_source.cif";
+  Block ann;
+  const Block* annPtr = nullptr;
+  if (fs::exists(annPath)) { ann = cif(read(annPath)); annPtr = &ann; }
+  Json bioemuRef;
+  const Json* refPtr = nullptr;
+  if (model == "bioemu2") { bioemuRef = json(read(source.parent_path() / "confidence.template.json")); refPtr = &bioemuRef; }
+  finalizeOne(job, annPtr, refPtr, output, model, physicalityMode);
+}
+
+struct PreparedDir {
+  fs::path jobPath;
+  std::vector<std::string> flags;
+  std::vector<int> seeds;
+};
+
+// Shared prepare-input directory writer used by both `cf-fetch prepare-input`
+// and standalone port commands (`cf-af3 --job=input.cif`).
+inline PreparedDir prepareToDir(const fs::path& source, const fs::path& out, const Args& args,
+                                const std::string& preparedOut = "") {
+  auto prepared = prepare(source, args);
+  fs::create_directories(out);
+  if (!preparedOut.empty()) {
+    if (auto parent = fs::path(preparedOut).parent_path(); !parent.empty()) fs::create_directories(parent);
+    auto publicSource = prepared.source;
+    if (publicSource.empty()) publicSource["folding_input"] = {
+        {"version", {"1"}}, {"mode", {"json"}}, {"json", {dump(prepared.job)}}};
+    write(preparedOut, serialize(publicSource));
+  }
+  PreparedDir info;
+  const bool structural = !prepared.source.empty();
+  for (const auto& s : prepared.job.get("modelSeeds")->a) info.seeds.push_back(integer(s, "model seed"));
+  if (structural) info.flags.push_back("--annotated-topology");
+  if (af2(args.option("family"))) {
+    std::vector<std::string> unpaired, paired;
+    bool hasPaired = false;
+    for (auto& entry : field(prepared.job, "sequences").a) {
+      if (entry.o[0].first != "protein") throw std::runtime_error("AlphaFold 2 folds protein chains only");
+      auto& body = entry.o[0].second;
+      const auto* ids = body.get("id");
+      const size_t copies = ids->isArray() ? ids->a.size() : 1;
+      for (size_t copy = 0; copy < copies; ++copy) {
+        const auto index = unpaired.size();
+        for (const char* key : {"unpairedMsa", "pairedMsa"}) {
+          const auto* msa = body.get(key);
+          const bool supplied = msa && msa->isString() && !msa->s.empty();
+          const auto text = supplied ? msa->s : ">query\n" + body.get("sequence")->s + "\n";
+          const auto path = fs::absolute(out / (std::to_string(index) + "_" + key + ".a3m"));
+          write(path, text);
+          if (std::string(key) == "unpairedMsa") unpaired.push_back(path.string());
+          else { paired.push_back(path.string()); hasPaired |= supplied; }
+        }
+      }
+      erase(body, "unpairedMsa"); erase(body, "pairedMsa");
+    }
+    auto join = [](const std::vector<std::string>& v) {
+      std::string s;
+      for (const auto& p : v) {
+        if (p.find(',') != std::string::npos) throw std::runtime_error("AF2 MSA paths cannot contain commas");
+        s += (s.empty() ? "" : ",") + p;
+      }
+      return s;
+    };
+    info.flags.push_back("--a3m=" + join(unpaired));
+    if (hasPaired) info.flags.push_back("--paired-a3m=" + join(paired));
+  }
+  Json flags = array();
+  for (const auto& f : info.flags) flags.a.push_back(value(f));
+  write(out / "featurise-flags.json", dump(flags));
+  info.jobPath = out / "job.json";
+  write(info.jobPath, dump(prepared.job));
+  // Always overwrite the private reference, including for a later JSON job.
+  write(out / "annotation_source.cif", serialize(prepared.source));
+  return info;
+}
+
+inline bool isDigits(const std::string& s) {
+  return !s.empty() && std::all_of(s.begin(), s.end(), [](unsigned char c) { return c >= '0' && c <= '9'; });
+}
+inline bool isAf3SidecarTail(const std::string& tail) {
+  if (tail.rfind("sample", 0) == 0) return isDigits(tail.substr(6));
+  if (tail.rfind("seed", 0) == 0) {
+    const size_t sep = tail.find("_sample", 4);
+    return sep != std::string::npos && isDigits(tail.substr(4, sep - 4)) && isDigits(tail.substr(sep + 7));
+  }
+  return false;
+}
+inline bool isBioemuSidecarTail(const std::string& tail) {
+  return tail.rfind("sample-", 0) == 0 && isDigits(tail.substr(7));
+}
+
+// Finalize the primary output CIF plus any multi-sample/multi-seed sidecar CIFs
+// in a single pass, parsing job.json and annotation_source.cif once.
+inline void finalizeAll(const fs::path& jobPath, const fs::path& output, const std::string& model,
+                        const std::string& physicalityMode = "high_quality") {
+  const auto job = json(read(jobPath));
+  const auto annPath = jobPath.parent_path() / "annotation_source.cif";
+  Block ann;
+  const Block* annPtr = nullptr;
+  if (fs::exists(annPath)) { ann = cif(read(annPath)); annPtr = &ann; }
+  Json bioemuRef;
+  const Json* refPtr = nullptr;
+  if (model == "bioemu2") { bioemuRef = json(read(jobPath.parent_path() / "confidence.template.json")); refPtr = &bioemuRef; }
+  finalizeOne(job, annPtr, refPtr, output, model, physicalityMode);
+  const fs::path dir = output.parent_path().empty() ? fs::path(".") : output.parent_path();
+  const std::string prefix = output.stem().string() + "_";
+  if (!fs::exists(dir)) return;
+  std::vector<fs::path> sidecars;
+  for (const auto& entry : fs::directory_iterator(dir)) {
+    if (!entry.is_regular_file()) continue;
+    const std::string fname = entry.path().filename().string();
+    if (fname.rfind(prefix, 0) != 0 || entry.path().extension() != ".cif") continue;
+    const std::string tail = fname.substr(prefix.size(), fname.size() - prefix.size() - 4);
+    if (model == "bioemu2" ? isBioemuSidecarTail(tail) : isAf3SidecarTail(tail))
+      sidecars.push_back(entry.path());
+  }
+  std::sort(sidecars.begin(), sidecars.end());
+  for (const auto& sc : sidecars) {
+    if (model == "bioemu2") finalizeCifOnly(job, annPtr, sc, model);
+    else finalizeOne(job, annPtr, refPtr, sc, model, physicalityMode);
+  }
 }
 }  // namespace lf::input

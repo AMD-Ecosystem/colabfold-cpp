@@ -101,7 +101,8 @@ inline const std::set<std::string>& inputFlags() {
   static const std::set<std::string> s = {"job", "sequence", "a3m", "paired-a3m", "search", "search-templates", "template",
                                           "template-search-chains", "kinds", "ligands", "smiles", "modify", "max-msa",
                                           "max-extra", "msa-mask", "template-pad", "no-span-chains", "ccd", "contacts",
-                                          "contacts-top", "mfold", "mfold-weights", "mfold-ensemble", "mfold-out"};
+                                          "contacts-top", "mfold", "mfold-weights", "mfold-ensemble", "mfold-out",
+                                          "max-template-date", "physicality", "prepared"};
   return s;
 }
 inline std::string flagName(const std::string& a) {
@@ -208,9 +209,12 @@ inline void cleanUp() {
 // featurise on a thread into `run.dir`, then fold: `fold` is the port's own main, handed `foldArgs` with the
 // input directory first and --wait-input (it starts CUDA and uploads the weights meanwhile)
 inline int featuriseAndFold(Run& run, const std::function<void(const std::string&)>& featurise,
-                            std::vector<std::string> foldArgs, int (*fold)(int, char**), const char* argv0) {
-  run.dir = tempDir();
+                            std::vector<std::string> foldArgs, int (*fold)(int, char**), const char* argv0,
+                            const std::function<void(const std::string&)>& postFold = nullptr,
+                            const std::string& preDir = "") {
+  run.dir = preDir.empty() ? tempDir() : preDir;
   std::string dir = run.dir;
+  FEATURISED = false;
   if (mgRank() > 0) {             // (another rank's featuriser: this one only reads what it writes)
     FEATURISED = true;
   } else {
@@ -233,7 +237,9 @@ inline int featuriseAndFold(Run& run, const std::function<void(const std::string
   std::vector<char*> argv;
   for (auto& s : a) argv.push_back(s.data());
   argv.push_back(nullptr);
-  return fold((int)a.size(), argv.data());
+  int code = fold((int)a.size(), argv.data());
+  if (code == 0 && postFold && mgRank() <= 0) postFold(run.dir);
+  return code;
 }
 
 // an af2 warm-up shape from the command, as af2/fold guessed it: L,N,E,T from the sequence, the alignment's

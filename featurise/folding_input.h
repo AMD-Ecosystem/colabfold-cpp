@@ -9,6 +9,51 @@
 namespace lf::input {
 inline bool af2(const std::string& model) { return model == "af2_ptm" || model == "af2_multimer"; }
 inline bool ef2(const std::string& model) { return model.rfind("esmfold2", 0) == 0; }
+inline bool isCifPath(const std::string& path) {
+  std::string lower = path;
+  for (auto& c : lower) c = (char)std::tolower((unsigned char)c);
+  auto ends = [&](const std::string& s) { return lower.size() >= s.size() && lower.compare(lower.size() - s.size(), s.size(), s) == 0; };
+  for (const char* ext : {".gz", ".zst", ".xz"}) if (ends(ext)) { lower.resize(lower.size() - std::strlen(ext)); break; }
+  return ends(".cif") || ends(".mmcif");
+}
+inline std::string pathStem(const fs::path& path) {
+  std::string name = path.filename().string(), lower = name;
+  for (auto& c : lower) c = (char)std::tolower((unsigned char)c);
+  for (const char* ext : {".gz", ".zst", ".xz"}) {
+    const size_t n = std::strlen(ext);
+    if (lower.size() > n && lower.compare(lower.size() - n, n, ext) == 0) {
+      name.resize(name.size() - n);
+      break;
+    }
+  }
+  return fs::path(name).stem().string();
+}
+inline int parseSeedToken(const std::string& raw, const std::string& where) {
+  if (raw.empty() || !std::all_of(raw.begin(), raw.end(), [](unsigned char c) { return c >= '0' && c <= '9'; }))
+    throw std::runtime_error(where + " must be a whole number >= 0");
+  long long v = 0;
+  try { v = std::stoll(raw); } catch (...) { throw std::runtime_error(where + " is out of range"); }
+  if (v < 0 || v > INT32_MAX) throw std::runtime_error(where + " must be a whole number >= 0");
+  return (int)v;
+}
+inline std::string canonicalFamily(const std::string& port, const std::string& model) {
+  if (port == "af2") return model.find("multimer") != std::string::npos ? "af2_multimer" : "af2_ptm";
+  if (port == "bioemu2") return "bioemu2";
+  if (port == "ef2") {
+    if (model == "ef2-fast-600m") return "esmfold2_lm600m";
+    if (model == "ef2-fast-300m") return "esmfold2_lm300m";
+    if (model == "ef2-fast") return "esmfold2_fast";
+    if (model == "ef2") return "esmfold2";
+    if (model == "ef2.1-fast") return "esmfold2_1_fast";
+    if (model == "ef2.1") return "esmfold2_1";
+    return model;
+  }
+  if (model == "af3") return "alphafold3";
+  if (model == "rf3") return "rosettafold3";
+  if (model == "chai") return "chai1";
+  if (model == "protenix_v2") return "protenix2";
+  return model;
+}
 
 // RFD4 design annotations travel with predictions for downstream scoring. Only
 // coordinate targets below become folding features; model controls remain explicit.
@@ -600,7 +645,7 @@ inline Prepared structural(const Block& block, const Json& control, const Args& 
   if (block.count("template_hits_by_chain_id"))
     throw std::runtime_error("Native resident API needs resolved external templates in folding_input; template-hit search files are not supported yet");
   auto& job = out.job;
-  field(job, "name") = value(path.stem().string()); field(job, "dialect") = value("alphafold3"); field(job, "version") = number(4);
+  field(job, "name") = value(pathStem(path)); field(job, "dialect") = value("alphafold3"); field(job, "version") = number(4);
   field(job, "sequences") = sequences;
   field(job, "modelSeeds") = array(); field(job, "modelSeeds").a.push_back(number(0));
   field(job, "residueNumbering") = numbering; field(job, "modelResidueNumbering") = modelNumbers;
@@ -631,14 +676,36 @@ inline Prepared prepare(const fs::path& source, const Args& args) {
   const auto name = string(job.get("name"), "name");
   if (name.empty() || name == "." || name == ".." || name.find_first_of("/\\\r\n") != std::string::npos)
     throw std::runtime_error("Job name must be a nonempty filename without path separators");
-  if (!args.option("seed").empty()) {
-    Json seed = number(jsNumberOf(args.option("seed")));
-    integer(seed, "seed"); field(job, "modelSeeds") = array(); field(job, "modelSeeds").a.push_back(seed);
+  const std::string family = args.option("family", "alphafold3");
+  const bool multiSeedOk = !af2(family) && !ef2(family) && family != "bioemu2";
+  if (!args.option("seed").empty() && !args.option("seeds").empty())
+    throw std::runtime_error("Pass either --seed or --seeds, not both");
+  if (!args.option("seeds").empty()) {
+    if (!multiSeedOk) throw std::runtime_error("Give one seed per native fold");
+    Json list = array();
+    const std::string raw = args.option("seeds");
+    size_t pos = 0;
+    while (true) {
+      size_t comma = raw.find(',', pos);
+      std::string part = raw.substr(pos, comma == std::string::npos ? std::string::npos : comma - pos);
+      list.a.push_back(number(parseSeedToken(part, "seeds")));
+      if (comma == std::string::npos) break;
+      pos = comma + 1;
+    }
+    field(job, "modelSeeds") = list;
+  } else if (!args.option("seed").empty()) {
+    field(job, "modelSeeds") = array();
+    field(job, "modelSeeds").a.push_back(number(parseSeedToken(args.option("seed"), "seed")));
   }
   auto* seeds = job.get("modelSeeds");
-  if (!seeds || !seeds->isArray() || seeds->a.size() != 1) throw std::runtime_error("Give one seed per native fold");
-  integer(seeds->a[0], "model seed");
-  resolveJson(job, source, args.option("family", "alphafold3"), !result.source.empty(), args.option("max-template-date"));
+  if (!seeds || !seeds->isArray() || seeds->a.empty() || (!multiSeedOk && seeds->a.size() != 1))
+    throw std::runtime_error("Give one seed per native fold");
+  std::set<int> seenSeeds;
+  for (const auto& s : seeds->a) {
+    int v = integer(s, "model seed", 0);
+    if (!seenSeeds.insert(v).second) throw std::runtime_error("Duplicate model seed: " + std::to_string(v));
+  }
+  resolveJson(job, source, family, !result.source.empty(), args.option("max-template-date"));
   expandCrosslinks(job);
   // A public prepared_input.cif can live elsewhere than its source. Resolve
   // external controls before publishing it, without duplicating the generated

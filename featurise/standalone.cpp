@@ -7,8 +7,98 @@
 #include <fstream>
 #include "standalone.h"
 #include "standalone_api.h"
+#include "folding_output.h"
 
 namespace lf::standalone {
+
+struct TempDirGuard {
+  std::string dir;
+  std::vector<std::string> files;
+  ~TempDirGuard() {
+    for (const auto& f : files) unlink(f.c_str());
+    if (!dir.empty()) {
+      const size_t slash = dir.rfind('/');
+      const std::string parent = slash == std::string::npos ? dir : dir.substr(0, slash);
+      if (system(("rm -rf " + search::shellQuote(parent)).c_str())) {}
+    }
+  }
+  void release() { dir.clear(); files.clear(); }
+};
+
+static const std::set<std::string>& cifDisallowedFlags() {
+  static const std::set<std::string> s = {"sequence", "a3m", "paired-a3m", "search", "search-templates",
+                                          "template", "template-search-chains", "kinds", "ligands", "smiles", "modify"};
+  return s;
+}
+
+static bool isCifJob(const std::vector<std::string>& flags, std::string* jobOut = nullptr) {
+  Args a(flags);
+  const std::string job = a.option("job");
+  if (jobOut) *jobOut = job;
+  return !job.empty() && lf::input::isCifPath(job);
+}
+
+static void checkNonCifFlags(const std::vector<std::string>& flags) {
+  for (const auto& f : flags) {
+    const std::string n = flagName(f);
+    if (n == "max-template-date" || n == "prepared" || n == "physicality")
+      throw std::runtime_error("--" + n + " requires a CIF --job");
+  }
+}
+
+static void checkCifJobFlags(const std::vector<std::string>& flags, const std::string& out, const std::string& port) {
+  std::string lowerOut = out;
+  for (auto& c : lowerOut) c = (char)std::tolower((unsigned char)c);
+  const std::string fname = lf::input::fs::path(out).filename().string();
+  if (lowerOut.size() <= 4 || lowerOut.compare(lowerOut.size() - 4, 4, ".cif") != 0 || fname.size() <= 4)
+    throw std::runtime_error("a CIF --job writes a named .cif structure (--out=<name>.cif)");
+  for (const auto& f : flags) {
+    const std::string n = flagName(f);
+    if (cifDisallowedFlags().count(n))
+      throw std::runtime_error("--" + n + " cannot be combined with a CIF --job (put controls inside folding_input)");
+    if (n == "seeds" && port != "af3")
+      throw std::runtime_error("--seeds is only supported for af3-family models");
+    if (n == "physicality" && port != "bioemu2")
+      throw std::runtime_error("--physicality is only supported for bioemu2");
+  }
+  Args a(flags);
+  const std::string phys = a.option("physicality", "high_quality");
+  if (phys != "high_quality" && phys != "no_violations" && phys != "high_quality_per_residue" && phys != "no_filter")
+    throw std::runtime_error("Unsupported --physicality mode: " + phys);
+}
+
+// Prepare a CIF --job inside `dir` (one process, shared CcdFile index) and return
+// rewritten featuriser flags pointing at `dir/job.json`.
+static std::vector<std::string> prepareCifInDir(const std::vector<std::string>& flags, const std::string& dir,
+                                                const std::string& port, const std::string& model,
+                                                const std::vector<std::string>& extra,
+                                                std::vector<int>* seedsOut = nullptr) {
+  Args raw(flags);
+  const std::string job = raw.option("job");
+  const std::string family = lf::input::canonicalFamily(port, model);
+  std::vector<std::string> prepList = {"--family=" + family};
+  for (const auto& f : flags) {
+    const std::string n = flagName(f);
+    if (n == "ccd" || n == "seed" || n == "seeds" || n == "max-template-date") prepList.push_back(f);
+  }
+  if (raw.option("ccd").empty()) {
+    for (const auto& f : extra) if (flagName(f) == "ccd") prepList.push_back(f);
+  }
+  Args prepArgs(prepList);
+  const std::string preparedOut = raw.option("prepared");
+  auto info = lf::input::prepareToDir(job, dir, prepArgs, preparedOut);
+  if (seedsOut) *seedsOut = info.seeds;
+  std::vector<std::string> out;
+  for (const auto& f : flags) {
+    const std::string n = flagName(f);
+    if (n == "job" || n == "max-template-date" || n == "physicality" || n == "prepared") continue;
+    out.push_back(f);
+  }
+  out.push_back("--job=" + info.jobPath.string());
+  for (const auto& f : info.flags) out.push_back(f);
+  if (port == "bioemu2") out.push_back("--physicality");
+  return out;
+}
 
 // the featuriser's command line: the input directory first (its positional, as cpp/featurise/<port>-featurise
 // takes it), then the command's flags and the port's own
@@ -26,7 +116,7 @@ static std::function<Args(const std::string&)> withAll(const std::vector<std::st
 // same at more length)
 static const char* AF3_HELP = R"({cmd} - AlphaFold 3 and the eight models built on it, natively: a job in, a structure out.
 
-usage: {cmd} (--job=<job.json> | --sequence=<SEQ>[:<SEQ>...]) [--model=<model>] [--out=<path>] [options]
+usage: {cmd} (--job=<job.json|input.cif> | --sequence=<SEQ>[:<SEQ>...]) [--model=<model>] [--out=<path>] [options]
 
   {cmd} --job=fixtures/af3-jobs/kras_g12c_sotorasib.json --out=kras.pdb
   {cmd} --sequence=MKV...:GSH... --model=boltz2 --search --samples=5 --out=complex.cif
@@ -45,9 +135,12 @@ MODELS (--model=)
                  alignment (--contacts=); takes no alignment and no template
 
 INPUT
-  --job=<job.json>         an AlphaFold 3 job file, either dialect: proteins, DNA, RNA, ligands (CCD or SMILES),
-                           ions, glycans, modified residues and bases, covalent bonds, inline alignments and
-                           templates, userCCD, modelSeeds
+  --job=<job.json|input.cif>
+                           an AlphaFold 3 job JSON (either dialect) or an annotated input.cif (.cif/.cif.gz): proteins,
+                           DNA, RNA, ligands (CCD or SMILES), ions, glycans, modified residues and bases, covalent
+                           bonds, inline alignments and templates, userCCD, modelSeeds
+  --prepared=<path>        with a CIF --job, also save the normalized prepared CIF
+  --max-template-date=DATE with a CIF --job, filter inline templates by release date (YYYY-MM-DD)
   --sequence=<A>:<B>       the chains, joined by ':'
   --kinds=protein,dna,rna  each chain's kind, in order (protein when absent)
   --ligands=GOL,ATP        ligands by CCD code
@@ -155,7 +248,7 @@ A refusal is one line, 'Error: ...', and a nonzero exit. More: af3/README.md.
 
 static const char* AF2_HELP = R"({cmd} - AlphaFold 2, monomer and multimer, natively: a job in, a structure out.
 
-usage: {cmd} (--job=<job.json> | --sequence=<SEQ>[:<SEQ>...]) [--model=<model>] [--out=<path>] [options]
+usage: {cmd} (--job=<job.json|input.cif> | --sequence=<SEQ>[:<SEQ>...]) [--model=<model>] [--out=<path>] [options]
 
   {cmd} --sequence=MKV... --search --out=fold.pdb
   {cmd} --sequence=<A>:<B> --model=model_1_multimer_v3 --search --out=complex.pdb
@@ -174,7 +267,8 @@ MODELS (--model=)
   (model 1 of each is downloaded whole, 74 MB; models 2-5 as 43 MB differences on it)
 
 INPUT
-  --job=<job.json>         an AlphaFold 3 job file whose sequences are all proteins
+  --job=<job.json|input.cif>
+                           an AlphaFold 3 job JSON or annotated input.cif whose sequences are all proteins
   --sequence=<A>:<B>       the chains, joined by ':'
 
 ALIGNMENT (none by default: single sequence)
@@ -228,7 +322,7 @@ A refusal is one line, 'Error: ...', and a nonzero exit. More: af2/README.md.
 
 static const char* EF2_HELP = R"({cmd} - ESMFold2, natively: a sequence (or job) in, a structure out, no alignment needed.
 
-usage: {cmd} (--job=<job.json> | --sequence=<SEQ>[:<SEQ>...]) [--model=<model>] [--out=<path>] [options]
+usage: {cmd} (--job=<job.json|input.cif> | --sequence=<SEQ>[:<SEQ>...]) [--model=<model>] [--out=<path>] [options]
 
   {cmd} --sequence=MKV... --out=fold.pdb
   {cmd} --job=fixtures/af3-jobs/calmodulin_4calcium.json --model=ef2-fast-300m --out=cam.pdb
@@ -246,8 +340,9 @@ MODELS (--model=)
                        longer over-reports pLDDT on disordered regions
 
 INPUT
-  --job=<job.json>         an AlphaFold 3 job file: proteins, DNA, RNA, ligands (CCD or SMILES), ions, modified
-                           residues, covalent bonds
+  --job=<job.json|input.cif>
+                           an AlphaFold 3 job JSON or annotated input.cif: proteins, DNA, RNA, ligands (CCD or SMILES),
+                           ions, modified residues, covalent bonds
   --sequence=<A>:<B>       the chains, joined by ':'
   --kinds=protein,dna,rna  each chain's kind, in order (protein when absent)
   --ligands=GOL,ATP        ligands by CCD code
@@ -305,7 +400,7 @@ A refusal is one line, 'Error: ...', and a nonzero exit. More: ef2/README.md.
 
 static const char* BIOEMU2_HELP = R"({cmd} - BioEmu2, natively: a sequence (or job) in, a structure or an ensemble out.
 
-usage: {cmd} (--job=<job.json> | --sequence=<SEQ>[:<SEQ>...]) [--out=<path>] [options]
+usage: {cmd} (--job=<job.json|input.cif> | --sequence=<SEQ>[:<SEQ>...]) [--out=<path>] [options]
 
   {cmd} --sequence=MKV... --out=fold.pdb
   {cmd} --job=fixtures/bioemu2/6mrr.json --mode=equilibrium --samples=10 --out=ens.pdb
@@ -316,8 +411,9 @@ while the GPU starts, and every sample written. It has NO confidence head: the s
 confidences file holds the distogram's contact probabilities alone.
 
 INPUT
-  --job=<job.json>         an AlphaFold 3 job file: proteins, DNA, RNA, ligands (CCD or SMILES), ions, modified
-                           residues, covalent bonds
+  --job=<job.json|input.cif>
+                           an AlphaFold 3 job JSON or annotated input.cif: proteins, DNA, RNA, ligands (CCD or SMILES),
+                           ions, modified residues, covalent bonds
   --sequence=<A>:<B>       protein chains, joined by ':'
   --a3m=<a.a3m>[,<b.a3m>]  an alignment: one merged over the protein chains, or one a protein chain
   --paired-a3m=<...>       ...and the paired rows of a complex, the same way
@@ -478,13 +574,19 @@ static int af3Client(Run& run) {
   if (!alive()) throw std::runtime_error("the cf-af3 that served " + dir + " has stopped - start one with --serve=" + dir);
   if (!run.args.option("model").empty() && run.model != model)
     throw std::runtime_error(dir + " serves " + model + ", not " + run.model + " (one model a server)");
+  const bool cifInput = isCifJob(run.list);
+  if (cifInput) checkCifJobFlags(run.list, run.out, "af3");
+  else checkNonCifFlags(run.list);
   // the input, featurised for the server's model, in a directory the server can read
-  std::string in = tempDir();
+  TempDirGuard guard;
+  guard.dir = tempDir();
+  const std::string& in = guard.dir;
   std::vector<std::string> extra = {"--no-weights", "--family=" + model};
   if (WIDE_TOKENS) extra.push_back("--wide-tokens");
-  Run probe = run; probe.model = model;
-  for (auto& f : ccdFlag(probe)) extra.push_back(f);
-  featuriseAf3Into(withAll(without(run.list, {"server"}), extra)(in), in);
+  for (auto& f : ccdFlag(run)) extra.push_back(f);
+  std::vector<std::string> baseFlags = without(run.list, {"server"});
+  if (cifInput) baseFlags = prepareCifInDir(baseFlags, in, "af3", model, extra);
+  featuriseAf3Into(withAll(baseFlags, extra)(in), in);
   keepSearched(in, run.out);
   // the job: its input, then a flag a line (--out, --frames and --motif absolute: the server runs elsewhere)
   std::string flags = in + "\n";
@@ -498,6 +600,7 @@ static int af3Client(Run& run) {
   if (!out) flags += "--out=" + absolute(run.out) + "\n";
   std::string id = std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + "-" + std::to_string(getpid());
   std::string base = dir + "/" + id;
+  guard.files = {base + ".tmp", base + ".log", base + ".done"};
   writeText(base + ".tmp", flags);
   if (rename((base + ".tmp").c_str(), (base + ".job").c_str()) != 0) throw std::runtime_error("cannot hand " + dir + " a job");
   while (!fetch::exists(base + ".done")) {
@@ -510,9 +613,8 @@ static int af3Client(Run& run) {
   if (fetch::exists(base + ".log")) fputs(readFile(base + ".log").c_str(), stdout);
   fflush(stdout);
   const int code = atoi(readFile(base + ".done").c_str());
-  unlink((base + ".log").c_str()); unlink((base + ".done").c_str());
-  std::string parent = in.substr(0, in.rfind('/'));
-  if (system(("rm -rf " + search::shellQuote(parent)).c_str())) {}
+  if (code == 0 && cifInput)
+    lf::input::finalizeAll(in + "/job.json", absolute(run.out), lf::input::canonicalFamily("af3", model));
   return code;
 }
 
@@ -527,6 +629,7 @@ static int af3Batch(Run& run, const std::vector<std::string>& foldArgs, const st
   if (!file) throw std::runtime_error("cannot read " + run.args.option("batch"));
   std::vector<std::vector<std::string>> lines;
   std::vector<std::string> outs;
+  std::vector<bool> cifLines;
   for (std::string line; std::getline(file, line);) {
     std::vector<std::string> w = shellWords(line);
     if (w.empty() || w[0][0] == '#') continue;
@@ -539,21 +642,28 @@ static int af3Batch(Run& run, const std::vector<std::string>& foldArgs, const st
         throw std::runtime_error("--batch (" + outs.back() + "): " + f + " is not a flag a line takes (only its input's: the "
                                  "fold's own, such as --seed and --samples, go on the command)");
     checkInputFlags(w);
-    // (the command's own input flags apply to every line, after the line's own; and its seed, for the conformers' draw)
-    for (auto& f : run.list) if (inputFlags().count(flagName(f)) || flagName(f) == "seed") w.push_back(f);
+    // (the command's own input flags apply to every line, after the line's own; and its seed/seeds, for the conformers' draw)
+    for (auto& f : run.list) if (inputFlags().count(flagName(f)) || flagName(f) == "seed" || flagName(f) == "seeds") w.push_back(f);
+    const bool isCif = isCifJob(w);
+    if (isCif) checkCifJobFlags(w, outs.back(), "af3");
+    else checkNonCifFlags(w);
+    cifLines.push_back(isCif);
     lines.push_back(w);
   }
   if (lines.empty()) throw std::runtime_error("no folds in " + run.args.option("batch"));
+  FEATURISED = false;
   for (size_t k = 0; k < lines.size(); ++k) BATCH_DIRS.push_back(tempDir());
   std::atexit([] {
     for (int k = 0; !FEATURISED && k < 20000; ++k) usleep(1000);
     if (!FEATURISED) return;
     for (auto& d : BATCH_DIRS) if (system(("rm -rf " + search::shellQuote(d.substr(0, d.rfind('/')))).c_str())) {}
   });
-  std::thread([lines, outs, extra] {
+  const std::string model = run.model;
+  std::thread([lines, outs, cifLines, extra, model] {
     for (size_t k = 0; k < lines.size(); ++k) {
       try {
-        featuriseAf3Into(withAll(lines[k], extra)(BATCH_DIRS[k]), BATCH_DIRS[k]);
+        std::vector<std::string> flags = cifLines[k] ? prepareCifInDir(lines[k], BATCH_DIRS[k], "af3", model, extra) : lines[k];
+        featuriseAf3Into(withAll(flags, extra)(BATCH_DIRS[k]), BATCH_DIRS[k]);
         keepSearched(BATCH_DIRS[k], outs[k]);
       } catch (const std::exception& e) {
         fprintf(stderr, "Error (line %zu): %s\n", k + 1, e.what()); fflush(stderr);
@@ -569,7 +679,13 @@ static int af3Batch(Run& run, const std::vector<std::string>& foldArgs, const st
   for (auto& f : foldArgs) a.push_back(f);
   a.push_back("--out=" + os);
   a.push_back("--wait-input=0");
-  return runFold(fold, a);
+  int code = runFold(fold, a);
+  if (code == 0) {
+    const std::string family = lf::input::canonicalFamily("af3", run.model);
+    for (size_t k = 0; k < lines.size(); ++k)
+      if (cifLines[k]) lf::input::finalizeAll(BATCH_DIRS[k] + "/job.json", outs[k], family);
+  }
+  return code;
 }
 
 // The fold's precision: --fast unless the command names --exact (the float32 oracle path), which reaches the fold
@@ -577,6 +693,37 @@ static int af3Batch(Run& run, const std::vector<std::string>& foldArgs, const st
 inline std::vector<std::string> precisionFlag(const Run& run) {
   for (auto& a : run.list) if (a == "--exact") return {};
   return {"--fast"};
+}
+
+static int runSinglePort(Run& run, const std::string& port, bool cifInput,
+                         const std::vector<std::string>& extra, std::vector<std::string> foldArgs,
+                         int (*fold)(int, char**), const char* argv0,
+                         const std::function<void(const Args&, const std::string&)>& featuriseFn,
+                         const std::string& physicality = "high_quality") {
+  const std::string model = run.model, outPath = run.out;
+  const std::vector<std::string> list = run.list;
+  auto post = cifInput ? std::function<void(const std::string&)>(
+      [outPath, family = lf::input::canonicalFamily(port, model), physicality](const std::string& dir) {
+        lf::input::finalizeAll(dir + "/job.json", outPath, family, physicality);
+      }) : nullptr;
+  // Ports whose GPU binary takes --seed on argv (not from job.json) need the CIF's
+  // modelSeeds before fold() launches when the CLI did not pass --seed explicitly.
+  if (cifInput && (port == "ef2" || port == "bioemu2") && run.args.option("seed").empty() && mgRank() <= 0) {
+    TempDirGuard guard;
+    guard.dir = tempDir();
+    std::vector<int> seeds;
+    auto preFlags = prepareCifInDir(list, guard.dir, port, model, extra, &seeds);
+    if (!seeds.empty()) foldArgs.push_back("--seed=" + std::to_string(seeds[0]));
+    const std::string preDir = guard.dir;
+    guard.release();
+    return featuriseAndFold(run, [preFlags, extra, featuriseFn](const std::string& dir) {
+      featuriseFn(withAll(preFlags, extra)(dir), dir);
+    }, foldArgs, fold, argv0, post, preDir);
+  }
+  return featuriseAndFold(run, [list, extra, cifInput, port, model, featuriseFn](const std::string& dir) {
+    auto flags = cifInput ? prepareCifInDir(list, dir, port, model, extra) : list;
+    featuriseFn(withAll(flags, extra)(dir), dir);
+  }, foldArgs, fold, argv0, post);
 }
 
 static int af3(Run& run, int (*fold)(int, char**), const char* argv0) {
@@ -588,6 +735,9 @@ static int af3(Run& run, int (*fold)(int, char**), const char* argv0) {
     for (auto& f : run.list)
       if (inputFlags().count(flagName(f)))
         throw std::runtime_error("--serve takes no input (--" + flagName(f) + "): hand it jobs with cf-af3 --server=<dir> --job=...");
+  const bool cifInput = !batch && !serve && isCifJob(run.list);
+  if (cifInput) checkCifJobFlags(run.list, run.out, "af3");
+  else if (!batch && !serve) checkNonCifFlags(run.list);
   fetch::ModelWeights w = weightsFor(run, "af3");
   std::vector<std::string> foldArgs = {"--bundle=" + w.dirs[0], "--family=" + run.model};
   if (w.dirs.size() > 1) foldArgs.push_back("--esm-bundle=" + w.dirs[1]);       // (chai-1's ESM2 3B)
@@ -610,11 +760,13 @@ static int af3(Run& run, int (*fold)(int, char**), const char* argv0) {
   }
   if (batch) return af3Batch(run, foldArgs, extra, fold, argv0);
   foldArgs.push_back("--out=" + run.out);
-  auto args = withAll(run.list, extra);
-  return featuriseAndFold(run, [args](const std::string& dir) { featuriseAf3Into(args(dir), dir); }, foldArgs, fold, argv0);
+  return runSinglePort(run, "af3", cifInput, extra, foldArgs, fold, argv0, featuriseAf3Into);
 }
 
 static int af2(Run& run, int (*fold)(int, char**), const char* argv0) {
+  const bool cifInput = isCifJob(run.list);
+  if (cifInput) checkCifJobFlags(run.list, run.out, "af2");
+  else checkNonCifFlags(run.list);
   fetch::ModelWeights w = weightsFor(run, "af2");
   std::string bundle = w.dirs[0];
   std::vector<std::string> foldArgs = {"--bundle=" + bundle};
@@ -624,8 +776,9 @@ static int af2(Run& run, int (*fold)(int, char**), const char* argv0) {
   std::string warm = af2WarmShape(run.args);
   if (!warm.empty()) foldArgs.push_back("--warm=" + warm);
   for (auto& f : run.foldFlags({"recycles"})) if (flagName(f) != "seed") foldArgs.push_back(f);   // (--seed: the alignment's)
-  auto args = withAll(run.list, {"--bundle=" + bundle});
-  return featuriseAndFold(run, [args](const std::string& dir) { featuriseAf2Into(args(dir), dir); }, foldArgs, fold, argv0);
+  std::vector<std::string> extra = {"--bundle=" + bundle};
+  for (auto& f : ccdFlag(run)) extra.push_back(f);
+  return runSinglePort(run, "af2", cifInput, extra, foldArgs, fold, argv0, featuriseAf2Into);
 }
 
 // --batch=<file> for ESMFold2: every line "<out> <input flags> [--seed= --steps= --passes= and the sampler's]" in ONE
@@ -640,7 +793,7 @@ static int ef2Batch(Run& run, const std::vector<std::string>& serverArgs, const 
                     int (*fold)(int, char**), const char* argv0) {
   std::ifstream file(run.args.option("batch"));
   if (!file) throw std::runtime_error("cannot read " + run.args.option("batch"));
-  struct Line { std::string out; std::vector<std::string> input, job; };
+  struct Line { std::string out; std::vector<std::string> input, job; bool cif = false; };
   std::vector<Line> lines;
   // (the command's own: its input flags apply to every line, after the line's own; its --seed, --steps... to every
   // job, before the line's own - which then win)
@@ -668,9 +821,15 @@ static int ef2Batch(Run& run, const std::vector<std::string>& serverArgs, const 
     }
     checkInputFlags(l.input);
     for (auto& f : commandInput) l.input.push_back(f);
+    l.cif = isCifJob(l.input);
+    if (l.cif) checkCifJobFlags(l.input, l.out, "ef2");
+    else checkNonCifFlags(l.input);
     lines.push_back(l);
   }
   if (lines.empty()) throw std::runtime_error("no folds in " + run.args.option("batch"));
+  FEATURISED = false;
+  EF2_BATCH_FAILED = 0;
+  EF2_BATCH_REPORTED = false;
   const std::string serve = tempDir();
   fetch::makeDirs(serve);
   for (size_t k = 0; k < lines.size(); ++k) BATCH_DIRS.push_back(tempDir());
@@ -688,11 +847,13 @@ static int ef2Batch(Run& run, const std::vector<std::string>& serverArgs, const 
     for (auto& d : BATCH_DIRS) if (system(("rm -rf " + search::shellQuote(d.substr(0, d.rfind('/')))).c_str())) {}
     if (EF2_BATCH_FAILED) { fflush(stdout); fflush(stderr); _exit(1); }
   });
-  std::thread([lines, extra, serve, console] {
+  const std::string model = run.model;
+  std::thread([lines, extra, serve, console, model] {
     std::vector<std::string> handed;               // (each job's id, in order)
     std::thread reporter;
     std::atomic<bool> allHanded{false};
     auto jobPath = [&serve](size_t k) { char id[16]; snprintf(id, sizeof id, "%06zu", k); return serve + "/" + id; };
+    const std::string family = lf::input::canonicalFamily("ef2", model);
     reporter = std::thread([&] {
       for (size_t k = 0; k < lines.size(); ++k) {
         const std::string base = jobPath(k);
@@ -705,6 +866,10 @@ static int ef2Batch(Run& run, const std::vector<std::string>& serverArgs, const 
         if (fetch::exists(base + ".log")) fputs(readFile(base + ".log").c_str(), console);
         const int code = atoi(readFile(base + ".done").c_str());
         if (code != 0) { fprintf(console, "Error (line %zu, %s): the fold exited %d\n", k + 1, lines[k].out.c_str(), code); ++EF2_BATCH_FAILED; }
+        else if (lines[k].cif) {
+          try { lf::input::finalizeAll(BATCH_DIRS[k] + "/job.json", lines[k].out, family); }
+          catch (const std::exception& e) { fprintf(console, "Error (line %zu, %s): %s\n", k + 1, lines[k].out.c_str(), e.what()); ++EF2_BATCH_FAILED; }
+        }
         fflush(console);
         unlink((base + ".log").c_str()); unlink((base + ".done").c_str());
       }
@@ -713,7 +878,16 @@ static int ef2Batch(Run& run, const std::vector<std::string>& serverArgs, const 
       const std::string dir = BATCH_DIRS[k], base = jobPath(k);
       std::vector<std::string> job = lines[k].job;
       try {
-        Args a = withAll(lines[k].input, extra)(dir);
+        std::vector<std::string> inputFlags = lines[k].input;
+        if (lines[k].cif) {
+          std::string lastSeed;
+          for (const auto& f : job) if (flagName(f) == "seed") lastSeed = f;
+          if (!lastSeed.empty()) inputFlags.push_back(lastSeed);
+          std::vector<int> seeds;
+          inputFlags = prepareCifInDir(inputFlags, dir, "ef2", model, extra, &seeds);
+          if (lastSeed.empty() && !seeds.empty()) job.push_back("--seed=" + std::to_string(seeds[0]));
+        }
+        Args a = withAll(inputFlags, extra)(dir);
         featuriseEsmfold2Into(a, dir);
       } catch (const std::exception& e) {
         fprintf(console, "Error (line %zu, %s): %s\n", k + 1, lines[k].out.c_str(), e.what()); fflush(console);
@@ -741,6 +915,9 @@ static int ef2Batch(Run& run, const std::vector<std::string>& serverArgs, const 
 static int ef2(Run& run, int (*fold)(int, char**), const char* argv0) {
   if (!run.args.option("a3m").empty() && (run.model == "ef2-fast-600m" || run.model == "ef2-fast-300m"))    // (before fetching)
     throw std::runtime_error(run.model + " folds from the sequence alone (it reads no alignment): --a3m is for the released ef2-fast and ef2");
+  const bool cifInput = run.args.option("batch").empty() && isCifJob(run.list);
+  if (cifInput) checkCifJobFlags(run.list, run.out, "ef2");
+  else if (run.args.option("batch").empty()) checkNonCifFlags(run.list);
   fetch::ModelWeights w = weightsFor(run, "ef2");
   std::string trunk = w.dirs[0], tower = w.dirs[1];
   // (the experimental tier zeroes the alignment's features and has no MSA encoder: an alignment there is read by
@@ -759,8 +936,7 @@ static int ef2(Run& run, int (*fold)(int, char**), const char* argv0) {
   for (auto& f : run.foldFlags()) foldArgs.push_back(f);
   std::vector<std::string> extra = {"--fold-bundle=" + trunk};
   for (auto& f : ccdFlag(run)) extra.push_back(f);
-  auto args = withAll(run.list, extra);
-  return featuriseAndFold(run, [args](const std::string& dir) { featuriseEsmfold2Into(args(dir), dir); }, foldArgs, fold, argv0);
+  return runSinglePort(run, "ef2", cifInput, extra, foldArgs, fold, argv0, featuriseEsmfold2Into);
 }
 
 // BioEmu2: its featuriser's flags (bioemu2_export.h) stay out of the fold's command line, which refuses what it does
@@ -768,6 +944,9 @@ static int ef2(Run& run, int (*fold)(int, char**), const char* argv0) {
 static const std::set<std::string> BIOEMU2_INPUT = {"mode", "contacts", "propagate-from", "lag-ns", "propagation-steps"};
 
 static int bioemu2(Run& run, int (*fold)(int, char**), const char* argv0) {
+  const bool cifInput = isCifJob(run.list);
+  if (cifInput) checkCifJobFlags(run.list, run.out, "bioemu2");
+  else checkNonCifFlags(run.list);
   fetch::ModelWeights w = weightsFor(run, "bioemu2");
   std::vector<std::string> foldArgs = {"--weights=" + w.dirs[0]};
   for (auto& f : precisionFlag(run)) foldArgs.push_back(f);
@@ -777,8 +956,8 @@ static int bioemu2(Run& run, int (*fold)(int, char**), const char* argv0) {
   // (a steered sampler reads the steering tables, which the featuriser writes only when asked)
   const std::string sampler = run.args.option("sampler", "edm");
   if (sampler == "edm_gd" || sampler == "edm_fk" || sampler == "edm_fkc") extra.push_back("--steering");
-  auto args = withAll(run.list, extra);
-  return featuriseAndFold(run, [args](const std::string& dir) { featuriseBioemu2Into(args(dir), dir); }, foldArgs, fold, argv0);
+  return runSinglePort(run, "bioemu2", cifInput, extra, foldArgs, fold, argv0, featuriseBioemu2Into,
+                       run.args.option("physicality", "high_quality"));
 }
 
 // the input flags each port's featuriser reads (cpp/featurise/<port>_export.h): any other input flag is refused by
@@ -786,11 +965,12 @@ static int bioemu2(Run& run, int (*fold)(int, char**), const char* argv0) {
 static const std::set<std::string>& readsInput(const std::string& port) {
   static const std::set<std::string> AF3 = {"job", "sequence", "a3m", "paired-a3m", "search", "search-templates", "template",
                                             "template-search-chains", "kinds", "ligands", "smiles", "modify", "max-msa", "no-span-chains", "ccd",
-                                            "contacts", "contacts-top", "mfold", "mfold-weights", "mfold-ensemble", "mfold-out"};   // (contacts: helico's alone - af3_export.h refuses the rest)
+                                            "contacts", "contacts-top", "mfold", "mfold-weights", "mfold-ensemble", "mfold-out",
+                                            "max-template-date", "prepared"};   // (contacts: helico's alone - af3_export.h refuses the rest)
   static const std::set<std::string> AF2 = {"job", "sequence", "a3m", "paired-a3m", "search", "template", "template-search-chains",
-                                            "max-msa", "max-extra", "msa-mask", "template-pad"};
-  static const std::set<std::string> EF2 = {"job", "sequence", "a3m", "kinds", "ligands", "smiles", "modify", "ccd", "max-msa"};
-  static const std::set<std::string> BIOEMU2 = {"job", "sequence", "a3m", "paired-a3m", "ccd", "max-msa"};
+                                            "max-msa", "max-extra", "msa-mask", "template-pad", "ccd", "max-template-date", "prepared"};
+  static const std::set<std::string> EF2 = {"job", "sequence", "a3m", "kinds", "ligands", "smiles", "modify", "ccd", "max-msa", "prepared"};
+  static const std::set<std::string> BIOEMU2 = {"job", "sequence", "a3m", "paired-a3m", "ccd", "max-msa", "physicality", "prepared"};
   return port == "af3" ? AF3 : port == "af2" ? AF2 : port == "bioemu2" ? BIOEMU2 : EF2;
 }
 
