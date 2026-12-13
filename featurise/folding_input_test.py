@@ -326,6 +326,19 @@ _condition_coordinate_1_atom.val2
         self.assertEqual(t['mmcif'].count(' CA '),2)
         self.assertNotIn(' CB ',t['mmcif'])
 
+    def test_af2_template_limit(self):
+        templates = [dict(mmcif=CIF.replace('data_input', f'data_hit{i}'),
+                          queryIndices=[i % 2], templateIndices=[i % 2]) for i in range(5)]
+        for model in ('af2_ptm', 'af2_multimer'):
+            for count in range(6):
+                with self.subTest(model=model, count=count):
+                    controls = dict(chains={'X': dict(templates=templates[:count])})
+                    source = CIF + transport(controls, 'controls').split('\n', 1)[1]
+                    error = 'four template slots' if count == 5 else None
+                    out = self.prepare(source, '.cif', model, error=error)
+                    if not error:
+                        self.assertEqual(out['sequences'][0]['protein']['templates'], templates[:count])
+
     def test_public_prepared_cif_relocates_controls(self):
         (self.root / 'msa.a3m').write_text('>query\nAG\n>hit\nA-\n')
         (self.root / 'hit.cif').write_text(CIF)
