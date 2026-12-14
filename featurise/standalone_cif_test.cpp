@@ -27,6 +27,15 @@ int main() {
     const fs::path tmp = fs::temp_directory_path() / ("lf_standalone_cif_test_" + std::to_string(::getpid()));
     fs::remove_all(tmp);
     fs::create_directories(tmp);
+
+    // A symlink can drop the .gz extension. Try the alias before the index is cached.
+    const auto compressed = tmp / "sample.gz", alias = tmp / "alias";
+    if (std::system(("printf 'data_Z\n' | gzip -c > " + lf::ccdQuote(compressed.string())).c_str()))
+      throw std::runtime_error("could not write gzip fixture");
+    fs::create_symlink(compressed.filename(), alias);
+    if (lf::ccdFileText(alias.string(), "Z") != "data_Z\n" || &lf::ccdFile(alias.string()) != &lf::ccdFile(compressed.string()))
+      throw std::runtime_error("compressed file alias failed");
+
     const fs::path inputJson = tmp / "in.json";
     write(inputJson, R"({"name":"demo","modelSeeds":[1,2],"sequences":[{"protein":{"id":"A","sequence":"AG"}}]})");
     lf::Args af3Args(std::vector<std::string>{"--family=alphafold3"});

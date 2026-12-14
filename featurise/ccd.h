@@ -455,20 +455,23 @@ inline const CcdFile& ccdFile(const std::string& path) {
   if (it != open.end()) return it->second;
   CcdFile f;
   bool mapped = false;
-  if (path.size() > 3 && path.compare(path.size() - 3, 3, ".gz") == 0) {
-    FILE* p = popen(("gzip -dc " + ccdQuote(path)).c_str(), "r");
+  int fd = ::open(key.c_str(), O_RDONLY);
+  struct stat st;
+  char magic[2] = {};
+  if (fd < 0 || fstat(fd, &st) != 0 || (st.st_size >= 2 && ::read(fd, magic, 2) != 2)) {
+    if (fd >= 0) ::close(fd);
+    throw std::runtime_error("cannot read the CCD " + path);
+  }
+  // A symlink can hide the gzip suffix. Keep rejecting malformed .gz files.
+  if (std::memcmp(magic, "\x1f\x8b", 2) == 0 || (key.size() > 3 && key.compare(key.size() - 3, 3, ".gz") == 0)) {
+    ::close(fd);
+    FILE* p = popen(("gzip -dc < " + ccdQuote(key)).c_str(), "r");
     if (!p) throw std::runtime_error("cannot read " + path);
     char buf[1 << 16]; size_t n;
     while ((n = fread(buf, 1, sizeof buf, p)) > 0) f.inflated.append(buf, n);
     if (pclose(p) != 0) throw std::runtime_error(path + " did not decompress");
     f.data = f.inflated.data(); f.size = f.inflated.size();
   } else {
-    int fd = ::open(path.c_str(), O_RDONLY);
-    struct stat st;
-    if (fd < 0 || fstat(fd, &st) != 0) {
-      if (fd >= 0) ::close(fd);
-      throw std::runtime_error("cannot read the CCD " + path);
-    }
     f.size = (size_t)st.st_size;
     void* m = f.size ? mmap(nullptr, f.size, PROT_READ, MAP_PRIVATE, fd, 0) : nullptr;
     ::close(fd);
