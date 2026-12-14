@@ -361,8 +361,10 @@ DIAGNOSTICS
 PRECISION
   --exact                  float32 throughout, matching the float32 reference to ~1e-6; slower. The default
                            is the fast path: f16/bf16 storage on the tensor cores, accumulation in float32
-  --no-fp8                 on a card with FP8 tensor instructions (CUDA, compute capability 8.9 on), the fast path
-                           without its FP8 GEMMs and attention - to match a fold made on a card without them
+  --fp8                    on a card with FP8 tensor instructions (CUDA, compute capability 8.9 on), the trunk's
+                           FP8 forms - off by default: about 1% faster, but every sample shares the trunk, so its
+                           error shifts the whole ensemble (a population read off it, not one structure); --no-fp8,
+                           the default, is still accepted
 
 WEIGHTS
   --weights-dir=<dir>             where the weights are kept, and downloaded to when absent (default below)
