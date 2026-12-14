@@ -455,10 +455,12 @@ inline const CcdFile& ccdFile(const std::string& path) {
   if (it != open.end()) return it->second;
   CcdFile f;
   bool mapped = false;
-  int fd = ::open(key.c_str(), O_RDONLY);
+  // A FIFO without a writer must not block every reader behind the index lock.
+  int fd = ::open(key.c_str(), O_RDONLY | O_NONBLOCK);
   struct stat st;
   char magic[2] = {};
-  if (fd < 0 || fstat(fd, &st) != 0 || (st.st_size >= 2 && ::read(fd, magic, 2) != 2)) {
+  if (fd < 0 || fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) ||
+      (st.st_size >= 2 && ::read(fd, magic, 2) != 2)) {
     if (fd >= 0) ::close(fd);
     throw std::runtime_error("cannot read the CCD " + path);
   }
