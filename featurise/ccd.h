@@ -201,7 +201,8 @@ inline void rejectDeclaredCcdMetalBonds(const std::string& text) {
         if (metalBonds.columns[i] == name) return upper(row.at(i));
       return std::string();
     };
-    rejectDeclaredCcdMetalBond(flag("pdbx_metal_coordination_flag"), flag("pdbx_metal_pi_flag"));
+    rejectDeclaredCcdMetalBond(flag("pdbx_metal_coordination_flag"), flag("pdbx_metal_pi_flag"),
+                              cifValue(text, "_chem_comp.id"));
   }
 }
 

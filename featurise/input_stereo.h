@@ -17,7 +17,9 @@ inline void validateStereo(const Block& block, bool annotated = true) {
     const auto& bonds = found->second;
     if (annotated) for (size_t i = 0; i < bonds.at("atom_id_1").size(); ++i)
       rejectDeclaredCcdMetalBond(upper(at(bonds, "pdbx_metal_coordination_flag", i)),
-                                upper(at(bonds, "pdbx_metal_pi_flag", i)));
+                                upper(at(bonds, "pdbx_metal_pi_flag", i)),
+                                bonds.count("comp_id") ? at(bonds, "comp_id", i) :
+                                block.count("chem_comp") ? at(block.at("chem_comp"), "id", 0) : "");
   }
   if (!block.count("chem_comp_atom")) return;
   const auto& atoms = block.at("chem_comp_atom");

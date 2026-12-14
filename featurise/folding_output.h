@@ -47,9 +47,9 @@ inline void publishCif(Block& predicted, const Json& job, const std::map<std::st
   const auto& sites = predicted.at("atom_site");
   if (!sites.count("id") || sites.at("id").empty()) throw std::runtime_error("Native output has no atom IDs");
   std::set<std::string> ids;
-  std::set<Endpoint> atoms;
+  std::map<Endpoint, size_t> atoms;
   for (size_t i = 0; i < sites.at("id").size(); ++i) {
-    if (!ids.insert(sites.at("id")[i]).second || !atoms.insert(endpoint(sites, "", i)).second)
+    if (!ids.insert(sites.at("id")[i]).second || !atoms.emplace(endpoint(sites, "", i), i).second)
       throw std::runtime_error("Duplicate predicted atom identity");
     for (const auto* axis : {"Cartn_x", "Cartn_y", "Cartn_z"})
       if (!std::isfinite(jsNumberOf(at(sites, axis, i)))) throw std::runtime_error("Native output has missing/nonfinite coordinates");
@@ -71,10 +71,27 @@ inline void publishCif(Block& predicted, const Json& job, const std::map<std::st
     }
   }
   if (predicted.count("struct_conn")) {
+    // Ordinary polymer links are implicit in the sequence. Use job positions,
+    // not authored-number adjacency; nonconsecutive and cyclic links remain.
+    // Structural neighbors can span crop gaps: only declared edges become implicit.
+    const auto* topology = job.get("_bondsAreTopology");
+    std::set<Edge> backbone;
+    for (const auto& entry : job.get("sequences")->a) {
+      const auto& [kind, body] = entry.o.at(0);
+      if (kind != "protein" && kind != "rna" && kind != "dna") continue;
+      const auto* sequence = body.get("sequence");
+      if (!sequence || !sequence->isString()) continue;
+      const auto* id = body.get("id");
+      const auto ids = id->isArray() ? id->a : std::vector<Json>{*id};
+      for (const auto& chain : ids) for (size_t i = 1; i < sequence->s.size(); ++i)
+        backbone.insert(edge({chain.s, numbered(job, "residueNumbering", chain.s, i), kind == "protein" ? "C" : "O3'"},
+                             {chain.s, numbered(job, "residueNumbering", chain.s, i+1), kind == "protein" ? "N" : "P"}));
+    }
     auto& links = predicted.at("struct_conn");
     const size_t n = links.at("id").size();
     if (!links.count("pdbx_value_order")) links["pdbx_value_order"].assign(n, "?");
     std::set<std::string> kinds;
+    std::vector<size_t> keep;
     for (size_t i = 0; i < n; ++i) {
       const auto a = endpoint(links, "ptnr1_", i), b = endpoint(links, "ptnr2_", i);
       if (!atoms.count(a) || !atoms.count(b)) throw std::runtime_error("Emitted bond refers to absent atoms");
@@ -90,8 +107,25 @@ inline void publishCif(Block& predicted, const Json& job, const std::map<std::st
           order = expected;
         }
       }
-      kinds.insert(links.at("conn_type_id")[i]);
+      auto& type = links.at("conn_type_id")[i];
+      const auto& order = links.at("pdbx_value_order")[i];
+      if (type == "covale" && backbone.count(edge(a,b)) && (absent(order) || upper(order) == "SING") &&
+          (!topology || !topology->b || it != declared.end())) continue;
+      auto cysteineSulfur = [&](const Endpoint& atom) {
+        return std::get<2>(atom) == "SG" && at(sites, "label_comp_id", atoms.at(atom)) == "CYS" &&
+               at(sites, "type_symbol", atoms.at(atom)) == "S";
+      };
+      if (type == "covale" && cysteineSulfur(a) && cysteineSulfur(b) && (absent(order) || upper(order) == "SING"))
+        type = "disulf";
+      keep.push_back(i);
+      kinds.insert(type);
     }
+    for (auto& [name, values] : links) {
+      std::vector<std::string> selected;
+      for (size_t i : keep) selected.push_back(values.at(i));
+      values = std::move(selected);
+    }
+    if (keep.empty()) predicted.erase("struct_conn");
     // Keep any pre-existing type definitions, adding only types now present.
     auto& type = predicted["struct_conn_type"];
     auto& known = type["id"];
