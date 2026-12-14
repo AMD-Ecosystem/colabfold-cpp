@@ -66,8 +66,10 @@ native reader; unmodified DeepMind AlphaFold 3 rejects these keys. Ordinary
 untyped JSON does not gain them during preparation. JSON-mode CIFs carry
 a complete JSON request in `_folding_input` (version 1); structural controls
 supply MSAs, templates and supported constraints through that same category.
-Coordinate annotations become sparse protein templates. AF2 permits one
-combined template per chain; ESMFold2 and BioEmu2 refuse coordinate templates.
+Coordinate annotations become sparse protein templates. AF2 accepts up to four
+templates per protein chain, including any template generated from coordinate
+annotations. A fifth template is rejected. ESMFold2 and BioEmu2 refuse
+coordinate templates.
 
 Null search requests and template-hit search files require a separate search
 pipeline and are refused here. All native entrypoints reject typed coordination
