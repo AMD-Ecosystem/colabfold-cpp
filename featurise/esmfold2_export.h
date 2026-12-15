@@ -24,8 +24,8 @@ namespace lf {
 
 struct Esmfold2Export { Entries entries; std::string pdb, components; std::vector<std::string> said; };
 
-// Structural topology includes implicit peptide links. Only known single C-N
-// links between adjacent standard residues are implicit; public JSON bonds are
+// Structural topology includes implicit polymer links. Only known single C-N
+// or O3'-P links between adjacent standard residues are implicit; public JSON bonds are
 // added covalent restraints. JSON endpoints always use sequence positions.
 inline std::vector<DeclaredBond> esmfold2DeclaredBonds(const Expanded& request, const Json& raw) {
   const Json& job = raw.isArray() ? raw.a.at(0) : raw;
@@ -37,10 +37,12 @@ inline std::vector<DeclaredBond> esmfold2DeclaredBonds(const Expanded& request, 
   if (count > request.bonds.size()) throw std::runtime_error("Topology bond metadata exceeds the expanded bond graph");
   // jobFromJson already validates typed-bond metadata.
   auto standard = [&](const BondEnd& e) {
-    if (e.asym < 0 || e.asym >= (int)request.chains.size() || request.chainKinds[e.asym] != "protein" ||
+    if (e.asym < 0 || e.asym >= (int)request.chains.size() ||
         e.residue < 1 || e.residue > (int)request.chains[e.asym].size()) return false;
     for (const auto& m : request.modifications) if (m.chain == e.asym && m.position == e.residue) return false;
-    return std::string("ACDEFGHIKLMNPQRSTVWY").find(request.chains[e.asym][e.residue - 1]) != std::string::npos;
+    const auto& kind = request.chainKinds[e.asym];
+    const std::string letters = kind == "protein" ? "ACDEFGHIKLMNPQRSTVWY" : kind == "rna" ? "ACGU" : kind == "dna" ? "ACGT" : "";
+    return letters.find(request.chains[e.asym][e.residue - 1]) != std::string::npos;
   };
   std::vector<DeclaredBond> retained;
   for (size_t i = 0; i < request.bonds.size(); ++i) {
@@ -52,7 +54,8 @@ inline std::vector<DeclaredBond> esmfold2DeclaredBonds(const Expanded& request, 
       const auto &a = bond.from.residue < bond.to.residue ? bond.from : bond.to,
                  &b = bond.from.residue < bond.to.residue ? bond.to : bond.from;
       if (isTopology && single && standard(a) && standard(b) && a.asym == b.asym && b.residue == a.residue + 1 &&
-          a.hasAtom && b.hasAtom && a.atom == "C" && b.atom == "N") continue;
+          a.hasAtom && b.hasAtom && (request.chainKinds[a.asym] == "protein"
+              ? a.atom == "C" && b.atom == "N" : a.atom == "O3'" && b.atom == "P")) continue;
     }
     retained.push_back(bond);
   }
