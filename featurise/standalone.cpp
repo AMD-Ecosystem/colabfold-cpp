@@ -5,6 +5,7 @@
 #include <signal.h>
 #include <chrono>
 #include <fstream>
+#include "run_defaults.h"
 #include "standalone.h"
 #include "standalone_api.h"
 
@@ -619,6 +620,20 @@ static int af3(Run& run, int (*fold)(int, char**), const char* argv0) {
 }
 
 static int af2(Run& run, int (*fold)(int, char**), const char* argv0) {
+  // --defaults: ColabFold's own settings for this model where the command sets none (run_defaults.h af2RunSettings)
+  if (run.args.has("defaults")) {
+    Af2RunDefaults d;
+    if (!af2RunSettings(run.model, d)) throw std::runtime_error("--defaults: no run settings recorded for " + run.model);
+    std::vector<std::string> list;
+    for (auto& a : run.list) if (a != "--defaults") list.push_back(a);
+    auto unset = [&](const char* n) { return run.args.option(n).empty(); };
+    char tol[32]; snprintf(tol, sizeof tol, "%g", d.tolerance);
+    if (unset("recycles")) list.push_back("--recycles=" + std::to_string(d.recycles));
+    if (unset("tolerance") && d.tolerance > 0) list.push_back(std::string("--tolerance=") + tol);
+    if (unset("max-msa")) list.push_back("--max-msa=" + std::to_string(d.maxMsa));
+    if (unset("max-extra")) list.push_back("--max-extra=" + std::to_string(d.maxExtra));
+    run.list = list; run.args = Args(run.list);
+  }
   fetch::ModelWeights w = weightsFor(run, "af2");
   std::string bundle = w.dirs[0];
   std::vector<std::string> foldArgs = {"--bundle=" + bundle};
