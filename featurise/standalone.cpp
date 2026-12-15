@@ -104,9 +104,11 @@ FOLD
   --msa-draw=slot|pass     the alignment rows a trunk pass reads: slot (default) - AlphaFold 3's draw, each
                            chain's gaps in a drawn row then filled from its own unused rows - or pass, AlphaFold
                            3's own, which leaves a chain with few homologs beside deep ones out of most passes
-  --defaults               the model's own package's run settings where unset: AlphaFold 3 10 recycles and 5
-                           samples, Boltz-2 3 and 1, Chai-1 3 passes and 5, Protenix-2 and OpenDDE 10 passes
-                           (--recycles=9) and 5, all 200 steps; ESMFold2 21 passes and 200 steps
+  --defaults               the model's own package's run settings where unset (run_defaults.h, every model):
+                           AlphaFold 3 10 recycles and 5 samples, Boltz-2 3 and 1, Chai-1 3 passes and 5 with its
+                           second-order sampler, Protenix-2, OpenDDE(-v2), Helico and RoseTTAFold3 10 passes and 5,
+                           Mol-1 20 passes, IntelliFold-2 11, OpenBind-0 4 (5 samples), all 200 steps but
+                           RoseTTAFold3's 50; ESMFold2 21 passes and 200 steps
   --frames=<dir>           each intermediate result as it lands: contacts-PP-of-NN.u8 after every trunk
                            pass, frame-SSSS.pdb every diffusion step
   --save-embeddings  --save-distogram
@@ -201,6 +203,9 @@ FOLD
   --out=<path>             fold.pdb by default
   --recycles=N             N+1 passes (3)
   --tolerance=<A>          stop early once a pass moves the structure less than this
+  --defaults               ColabFold 1.6.3's settings for the model where unset: monomer 3 recycles, 512 rows and
+                           5,120 extra (models 1, 3, 4) or 1,024; multimer v3 20 recycles stopping at 0.5 A, 508
+                           rows and 2,048 extra (models 1-3) or 1,152
   --frames=<dir>           each pass as it lands: pass-PP-of-NN.pdb and .json, pae-PP-of-NN.u8,
                            contacts-PP-of-NN.u8
   --relax                  (CUDA) AlphaFold 2's amber relax on the fold: <stem>_relaxed.pdb beside it
@@ -342,6 +347,7 @@ FOLD
   --steps=N                sampler steps (200)
   --seed=N                 the sampler's noise (0)
   --passes=N               trunk passes (4)
+  --defaults               the vendor CLI's settings where unset: 8 samples
   --sampler=edm            BioEmu2's plain EDM sampler (default); edm_gd steers each denoised estimate with its
                            physicality potentials (bond lengths and angles, clashes, chirality, planarity), edm_fk
                            adds Feynman-Kac resampling across the samples. Steered, the samples are its particles;
