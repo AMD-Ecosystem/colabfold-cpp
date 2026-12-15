@@ -281,12 +281,14 @@ ALIGNMENT (none by default: single sequence)
   --max-extra=1024         extra rows
   --seed=N                 seeds which rows are sampled (the first of the job's modelSeeds, else 0)
 
-TEMPLATES (one slot)
-  --template=<file>:<chain>[@<query chain>][+...]
-                           a PDB or mmCIF chain aligned to a query chain (0-based), '+' adding parts:
-                           --template=1brs.pdb:A@0+1brs.pdb:D@1  (not on monomer models 3-5)
+TEMPLATES (up to four independent slots)
+  --template=<slot>[,<slot>...]
+                           e.g. --template=closed.cif:A@0,open.cif:A@0 for two templates on query chain 0
+                           each slot takes a PDB or mmCIF chain. '+' joins different query chains in a slot,
+                           e.g. --template=1brs.pdb:A@0+1brs.pdb:D@1. Monomer models 3-5 are template-free.
+  --job=<job.json>         each protein's nth inline template contributes to the nth slot
   --template-search-chains=0,1
-                           with --search: the best hit for each listed chain
+                           with --search: the best hit for each listed chain contributes to the first slot
 
 FOLD
   --out=<path>             fold.pdb by default
@@ -455,8 +457,10 @@ DIAGNOSTICS
 PRECISION
   --exact                  float32 throughout, matching the float32 reference to ~1e-6; slower. The default
                            is the fast path: f16/bf16 storage on the tensor cores, accumulation in float32
-  --no-fp8                 on a card with FP8 tensor instructions (CUDA, compute capability 8.9 on), the fast path
-                           without its FP8 GEMMs and attention - to match a fold made on a card without them
+  --fp8                    on a card with FP8 tensor instructions (CUDA, compute capability 8.9 on), the trunk's
+                           FP8 forms - off by default: about 1% faster, but every sample shares the trunk, so its
+                           error shifts the whole ensemble (a population read off it, not one structure); --no-fp8,
+                           the default, is still accepted
 
 WEIGHTS
   --weights-dir=<dir>             where the weights are kept, and downloaded to when absent (default below)

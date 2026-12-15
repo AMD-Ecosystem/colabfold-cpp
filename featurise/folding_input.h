@@ -1,6 +1,7 @@
 // Annotated CIF and file-backed JSON preparation for the native ports. The
 // product is the existing native job dialect, never a Python/JAX Input object.
 #pragma once
+#include "af2_export.h"
 #include "input_files.h"
 #include "input_stereo.h"
 #include "af3_export.h"
@@ -188,7 +189,8 @@ inline void resolveJson(Json& job, const fs::path& source, const std::string& mo
       if (!templates->isArray()) throw std::runtime_error("templates must be a list");
       if (!templates->a.empty() && !annotatedPolicy(model).templates)
         throw std::runtime_error(model + " has no encoder for a coordinate template");
-      if (af2(model) && templates->a.size() > 1) throw std::runtime_error("Native AlphaFold 2 supports at most one template per chain");
+      if (af2(model) && templates->a.size() > AF2_MAX_TEMPLATES)
+        throw std::runtime_error("AlphaFold 2 takes at most four template slots");
       for (auto& t : field(body, "templates").a) {
         keys(t, {"mmcif", "mmcifPath", "queryIndices", "templateIndices", "coordinateTarget"}, "template");
         fileField(t, "mmcif", "mmcifPath", source);
