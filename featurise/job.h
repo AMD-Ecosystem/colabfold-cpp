@@ -476,6 +476,20 @@ inline std::string ptmCode(const Json* type, const std::string& where,
 // before the page's reader sees the job - up to four a chain, chain i's k-th in slot k - and builds them itself
 struct JobTemplate { std::string text; int chain = 0; std::string label; bool hasMapping = false, coordinateTarget = false; std::vector<std::pair<int, int>> mapping; };
 
+// A structural prepare-input job (`_bondsAreTopology`) lists every bond of the structure, the polymer backbone's
+// own links among them - which a sequence input leaves implicit. One rule for every featuriser that projects
+// declared bonds into features (esmfold2_export.h, bioemu2_features.h), so a CIF folds as the sequence does: a
+// single covalent link from residue i to i+1 of one chain, both standard and unmodified, between C and N of a
+// protein or O3' and P of RNA/DNA. Positions are sequence positions; either order of the two ends.
+inline bool implicitBackboneLink(const std::string& kind, char letterA, char letterB, bool modifiedA, bool modifiedB,
+                                 int residueA, const std::string& atomA, int residueB, const std::string& atomB) {
+  if (residueB < residueA) return implicitBackboneLink(kind, letterB, letterA, modifiedB, modifiedA, residueB, atomB, residueA, atomA);
+  if (residueB != residueA + 1 || modifiedA || modifiedB) return false;
+  const std::string letters = kind == "protein" ? "ACDEFGHIKLMNPQRSTVWY" : kind == "rna" ? "ACGU" : kind == "dna" ? "ACGT" : "";
+  if (letters.empty() || letters.find(letterA) == std::string::npos || letters.find(letterB) == std::string::npos) return false;
+  return kind == "protein" ? atomA == "C" && atomB == "N" : atomA == "O3'" && atomB == "P";
+}
+
 // Typed bonds must not silently become ordinary covalent edges in any native
 // entrypoint. Orders are publication metadata; model features retain their
 // existing per-family bond encoding.

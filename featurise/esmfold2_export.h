@@ -36,13 +36,13 @@ inline std::vector<DeclaredBond> esmfold2DeclaredBonds(const Expanded& request, 
   const size_t count = Json::absent(pairs) ? 0 : pairs->a.size();
   if (count > request.bonds.size()) throw std::runtime_error("Topology bond metadata exceeds the expanded bond graph");
   // jobFromJson already validates typed-bond metadata.
-  auto standard = [&](const BondEnd& e) {
-    if (e.asym < 0 || e.asym >= (int)request.chains.size() ||
-        e.residue < 1 || e.residue > (int)request.chains[e.asym].size()) return false;
-    for (const auto& m : request.modifications) if (m.chain == e.asym && m.position == e.residue) return false;
-    const auto& kind = request.chainKinds[e.asym];
-    const std::string letters = kind == "protein" ? "ACDEFGHIKLMNPQRSTVWY" : kind == "rna" ? "ACGU" : kind == "dna" ? "ACGT" : "";
-    return letters.find(request.chains[e.asym][e.residue - 1]) != std::string::npos;
+  auto letter = [&](const BondEnd& e) {
+    return e.asym >= 0 && e.asym < (int)request.chains.size() && e.residue >= 1 &&
+           e.residue <= (int)request.chains[e.asym].size() ? request.chains[e.asym][e.residue - 1] : '\0';
+  };
+  auto modified = [&](const BondEnd& e) {
+    for (const auto& m : request.modifications) if (m.chain == e.asym && m.position == e.residue) return true;
+    return false;
   };
   std::vector<DeclaredBond> retained;
   for (size_t i = 0; i < request.bonds.size(); ++i) {
@@ -51,11 +51,10 @@ inline std::vector<DeclaredBond> esmfold2DeclaredBonds(const Expanded& request, 
       const std::string kind = Json::absent(types) ? "covale" : jsString(&types->a[i]);
       if (kind != "covale" && kind != "disulf") throw std::runtime_error("ESMFold2 native export does not support coordination bonds");
       const bool single = !Json::absent(orders) && jsString(&orders->a[i]) == "sing" && kind == "covale";
-      const auto &a = bond.from.residue < bond.to.residue ? bond.from : bond.to,
-                 &b = bond.from.residue < bond.to.residue ? bond.to : bond.from;
-      if (isTopology && single && standard(a) && standard(b) && a.asym == b.asym && b.residue == a.residue + 1 &&
-          a.hasAtom && b.hasAtom && (request.chainKinds[a.asym] == "protein"
-              ? a.atom == "C" && b.atom == "N" : a.atom == "O3'" && b.atom == "P")) continue;
+      const auto &a = bond.from, &b = bond.to;
+      if (isTopology && single && a.asym == b.asym && letter(a) && letter(b) && a.hasAtom && b.hasAtom &&
+          implicitBackboneLink(request.chainKinds[a.asym], letter(a), letter(b), modified(a), modified(b),
+                               a.residue, a.atom, b.residue, b.atom)) continue;
     }
     retained.push_back(bond);
   }

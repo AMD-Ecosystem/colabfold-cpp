@@ -358,10 +358,32 @@ inline Job jobFromAf3Json(const Json& json, bool a3mGiven = false, bool pairedA3
   if (pairedPath && !pairedA3mGiven && proteins.size() > 1)     // (only a heteromer has paired rows)
     throw std::runtime_error("BioEmu2: pairedMsaPath is not read - inline the alignments instead, or give them with --a3m and --paired-a3m");
   const Json* bonds = json.get("bondedAtomPairs");
+  // A structural prepare-input job lists the backbone's own links too: dropped here as a sequence input never has
+  // them (implicitBackboneLink, job.h - ESMFold2's rule), or every one becomes a token bond and the fold moves
+  const Json* topology = json.get("_bondsAreTopology");
+  if (topology && topology->kind != Json::Bool) throw std::runtime_error("_bondsAreTopology must be boolean");
+  const bool isTopology = topology && topology->b;
+  const Json *orders = json.get("bondedAtomOrders"), *types = json.get("bondedAtomTypes");
+  auto chainNamed = [&](const std::string& id) -> const Chain* {
+    for (auto& c : job.chains) if (c.id == id) return &c;
+    return nullptr;
+  };
+  auto letter = [](const Chain* c, int r) { return c && r >= 1 && r <= (int)c->sequence.size() ? c->sequence[r - 1] : '\0'; };
+  auto modified = [](const Chain* c, int r) {
+    for (auto& m : c->modifications) if (m.position == r) return true;
+    return false;
+  };
   if (!Json::absent(bonds))
-    for (auto& pair : bonds->a) {
+    for (size_t i = 0; i < bonds->a.size(); ++i) {
       auto end = [](const Json& p) { return AtomRef{p.a.at(0).s, (int)p.a.at(1).n, p.a.at(2).s}; };
-      job.bonds.push_back({end(pair.a.at(0)), end(pair.a.at(1))});
+      const AtomRef a = end(bonds->a[i].a.at(0)), b = end(bonds->a[i].a.at(1));
+      const bool single = !Json::absent(orders) && orders->a.at(i).s == "sing" &&
+                          (Json::absent(types) || types->a.at(i).s == "covale");
+      const Chain* c = chainNamed(a.chain);
+      if (isTopology && single && a.chain == b.chain && letter(c, a.residue) && letter(c, b.residue) &&
+          implicitBackboneLink(c->kind, letter(c, a.residue), letter(c, b.residue), modified(c, a.residue),
+                               modified(c, b.residue), a.residue, a.atom, b.residue, b.atom)) continue;
+      job.bonds.push_back({a, b});
     }
   crosslinkChains(json.get("crosslinks"), job);
   return job;
