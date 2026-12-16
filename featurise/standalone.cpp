@@ -796,8 +796,6 @@ static int af2(Run& run, int (*fold)(int, char**), const char* argv0) {
   std::string bundle = w.dirs[0];
   std::vector<std::string> foldArgs = {"--bundle=" + bundle};
   for (auto& f : precisionFlag(run)) foldArgs.push_back(f);
-  // models 2-5 of each are published as deltas on model 1, read as the page reads them
-  if (w.dirs.size() > 1) foldArgs.push_back("--delta=" + w.dirs[1]);
   std::string warm = af2WarmShape(run.args);
   if (!warm.empty()) foldArgs.push_back("--warm=" + warm);
   for (auto& f : run.foldFlags({"recycles"})) if (flagName(f) != "seed") foldArgs.push_back(f);   // (--seed: the alignment's)

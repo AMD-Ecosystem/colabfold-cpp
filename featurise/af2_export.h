@@ -3,7 +3,7 @@
 // extra rows each pass, the masked centres, nearest-centre assignment, cluster profiles; query-only-features.js for
 // the residue numbering and chain identity), one set a pass, and the atom37 template slots.
 //
-//   af2-featurise <out dir> (--bundle=<page bundle dir> | --weights=<export dir>) (--job=<AF3 job> | --sequence=A:B)
+//   af2-featurise <out dir> (--bundle=<checkpoint dir> | --weights=<export dir>) (--job=<AF3 job> | --sequence=A:B)
 //                 [--a3m=<one or one a chain> [--paired-a3m=...] | --search] [--recycles=3] [--max-msa=512]
 //                 [--max-extra=1024] [--seed=0] [--msa-mask=0.15] [--template-pad=zero|gap] [--template=<file>:<chain>[@<chain>][+...][,...]] [--template-search-chains=]
 #pragma once
@@ -347,18 +347,13 @@ inline std::vector<std::string> af2TemplateSpecs(const Args& args) {
 inline Af2Export exportAf2(const Args& args) {
   Af2Export out;
   std::string bundleDir = args.option("bundle"), weightsDir = args.option("weights");
-  if (bundleDir.empty() == weightsDir.empty()) throw std::runtime_error("--bundle=<page bundle dir> or --weights=<export dir>");
+  if (bundleDir.empty() == weightsDir.empty()) throw std::runtime_error("--bundle=<checkpoint dir> or --weights=<export dir>");
   bool isMultimer;
-  if (!bundleDir.empty() && !std::ifstream(bundleDir + "/manifest.json")) {
+  if (!bundleDir.empty()) {
     // af3-any-model's alphafold2/<model>.bin.zst: DeepMind's checkpoint, named by its model
     const std::string name = checkpointName(bundleDir);
     if (name.compare(0, 6, "model_")) throw std::runtime_error(bundleDir + ": " + name + " is not an AlphaFold 2 checkpoint");
     isMultimer = name.find("multimer") != std::string::npos;
-  } else if (!bundleDir.empty()) {
-    Json manifest = parseJson(readFile(bundleDir + "/manifest.json"));
-    const Json* model = manifest.get("model");
-    const Json* name = model ? model->get("name") : nullptr;
-    isMultimer = name && name->isString() && name->s.find("multimer") != std::string::npos;
   } else {
     isMultimer = readFile(weightsDir + "/model.idx").find("m meta/multimer 1") != std::string::npos;
   }

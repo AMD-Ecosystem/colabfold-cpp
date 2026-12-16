@@ -49,7 +49,7 @@ int main() {
     std::ofstream(root / name);
     const auto dir = root / (name + "-alias"); fs::create_directory(dir);
     fs::create_symlink(root / name, dir / "esmfold2.bin.zst");
-    refuse(dir, "selected ESMFold2 blob target must end in .bin.zst");
+    refuse(dir, "a selected checkpoint must end in .bin.zst");
   }
   const auto dir = root / "selection"; fs::create_directory(dir);
   refuse(dir, "no *.bin.zst");
@@ -62,11 +62,10 @@ int main() {
     std::ofstream(dir / ".source") << "https://example.invalid/" << selected.first;
     run(dir, selected.second);
   }
-  std::ofstream(dir / ".source") << "selected.bin.zst\n"; refuse(dir, "more than one *.bin.zst");
-  for (const auto& manifest : std::map<std::string, int>{{"{}",128}, {R"({"trunk":{"distogramBins":64}})",64},
-                                                       {R"({"trunk":{"distogramBins":128}})",128}}) {
-    std::ofstream(dir / "manifest.json") << manifest.first;
-    run(dir, manifest.second);
-  }
+  std::ofstream(dir / ".source") << "https://example.invalid/absent.bin.zst\n"; refuse(dir, "more than one *.bin.zst");
+  // a LocalFold page bundle (a manifest.json and its shards) is not read any more: refused as holding no checkpoint
+  const auto page = root / "page-bundle"; fs::create_directory(page);
+  std::ofstream(page / "manifest.json") << R"({"trunk":{"distogramBins":64}})";
+  refuse(page, "no *.bin.zst");
   std::cout << "ESMFold2 selected-checkpoint contact bins passed without weights or raw caches\n";
 }

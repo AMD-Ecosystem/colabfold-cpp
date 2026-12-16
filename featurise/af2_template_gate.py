@@ -26,10 +26,10 @@ def main():
     binary = parser.parse_args().binary.absolute()  # preserve the multicall binary's symlink name
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
-        # The host exporter reads only the model family from the weight manifest.
-        for model in ["monomer", "multimer"]:
+        # The host exporter reads only the model family, from the checkpoint's file name (an empty file serves).
+        for model, checkpoint in [("monomer", "model_1_ptm"), ("multimer", "model_1_multimer_v3")]:
             (root / model).mkdir()
-            (root / model / "manifest.json").write_text(json.dumps({"model": {"name": model}}))
+            (root / model / f"{checkpoint}.bin.zst").write_bytes(b"")
         names, records = [], []
         for k in range(4):
             path = root / f"{k}.cif"

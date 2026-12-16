@@ -1,26 +1,21 @@
-// AlphaFold 2's weights as af2 reads them, worked out from the page's bundle itself: every parameter of
-// DeepMind's multimer graph (the names af2 reads, "w/<module>/<parameter>" - a monomer's converted onto that
-// graph as alphafold3/af2/convert.py converts it) as a strided view of the bundle tensor the manifest's own parameter
-// tables name for it. The bundle keeps DeepMind's monomer layout (tools/export_monomer_model.py,
-// export_multimer_model.py), so a view is the identity but for a fixed few:
+// AlphaFold 2's weights as af2 reads them, worked out from a DeepMind checkpoint as af3-any-model publishes it
+// (alphafold2/<model>.bin.zst: DeepMind's .npz arrays verbatim as records, each named by its haiku path): every
+// parameter of DeepMind's multimer graph (the names af2 reads, "w/<module>/<parameter>" - a monomer's converted onto
+// that graph as alphafold3/af2/convert.py converts it) as a strided view of the record holding it. A view is the
+// identity but for a fixed few:
 //   - the fused names (flat_params_to_haiku fuse=True): a triangle multiplication's layer_norm_input ->
 //     left_norm_input and center_layer_norm -> center_norm, pair_activiations -> ~_relative_encoding/position_activations, affine_update -> quat_rigid/rigid;
-//   - a triangle multiplication's projection and gate: the bundle's left and right halves, side by side;
+//   - a triangle multiplication's projection and gate: the left and right halves, side by side;
 //   - left_single, right_single and preprocess_1d: the 22-class target feature's last 21 rows;
-//   - invariant point attention: q/kv scalar and point projections split per head (and kv into k and v) - and the
-//     multimer checkpoint has no scalar biases, so those are zeros;
-// then the structure module's residue tables (the bundle's geometry*, two of them integer) and three regime flags.
-//
-// A DeepMind checkpoint read as published - af3-any-model's alphafold2/<model>.bin.zst, DeepMind's .npz arrays verbatim
-// as records - goes through the same views (af2BlobWeightLines): its records are the leaves, named by their own haiku
-// paths, a monomer on the monomer graph and converted here as alphafold3/af2/convert.py converts it, a multimer's
-// structure module already split per head, and the residue tables, which a checkpoint does not carry, from
-// af2_tables.inc.
+//   - a monomer's invariant point attention: q/kv scalar and point projections split per head (and kv into k and v)
+//     (a multimer's is already split, and has no scalar biases: those are zeros);
+// then the structure module's residue tables, which a checkpoint does not carry (af2_tables.inc), and three regime
+// flags.
 //
 // 🔴 THIS REPLACED af2/maps/*.map, which were these lines written to a file by af2/make_map.py - which
 // traced element ids through the reference converter and the page's exporter in JAX and Node. The format is the
-// same (common.cuh's loadBundle reads it): `p <name> <length> v|i <rank> <dims> <dst> <dst strides> <bundle tensor>
-// <offset> <strides>`, `z <name> <length>`, `m <name> <value>`, and `D <model>` first for a delta model.
+// same (common.cuh's loadBundle reads it): `p <name> <length> v|i <rank> <dims> <dst> <dst strides> <record>
+// <offset> <strides>`, `z <name> <length>`, `c`/`I <name> <length> <values>`, `m <name> <value>`.
 #pragma once
 #include <algorithm>
 #include <fstream>
@@ -33,17 +28,10 @@
 #include <vector>
 
 #include "af3_weights.h"
-#include "json.h"
 
 #include "af2_tables.inc"   // (at namespace scope: af2ResidueTableLines)
 
 namespace lf::weights {
-
-inline std::string readText(const std::string& path) {
-  std::ifstream in(path, std::ios::binary);
-  if (!in) throw std::runtime_error("cannot read " + path);
-  return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-}
 
 struct Af2Part { std::vector<long long> dims, dstStride, srcStride; long long dst = 0; std::string src; long long off = 0; };
 struct Af2Tensor { std::string module, param; std::vector<long long> shape; std::vector<Af2Part> parts; bool zeros = false; };
@@ -59,8 +47,7 @@ inline std::string replaceAll(std::string s, const std::string& from, const std:
   return s;
 }
 
-// one parameter: its section of the parameter tables (a bundle manifest's, or the one a blob record's path falls in),
-// its path within that section, and the tensor (a bundle's) or record (a blob's) holding it
+// one parameter: the section of the graph its record's path falls in, its path within that section, and the record
 struct Af2Leaf { std::string section, path, tensor; };
 
 // the parameter tables' sections and the module path each starts at
@@ -70,10 +57,8 @@ inline std::map<std::string, std::string> af2SectionPrefixes(bool multimer) {
           {"templateSingle", "evoformer/"}, {"structureModule", "structure_module/"}, {"confidenceHeads", ""}};
 }
 
-// every AF2 weight line for the leaves: `shapes` the tensors they name (a delta's `absent` ones already gone),
-// `deltaModel` the delta's model name (a D line) or ""
-inline std::vector<std::string> af2LeafLines(const std::vector<Af2Leaf>& leaves, const Shapes& shapes, bool multimer,
-                                             const std::string& deltaModel) {
+// every AF2 weight line for the leaves: `shapes` the records they name
+inline std::vector<std::string> af2LeafLines(const std::vector<Af2Leaf>& leaves, const Shapes& shapes, bool multimer) {
   std::vector<Af2Tensor> out;
   using Leaf = Af2Leaf;
   const std::map<std::string, std::string> PREFIX = af2SectionPrefixes(multimer);
@@ -231,7 +216,6 @@ inline std::vector<std::string> af2LeafLines(const std::vector<Af2Leaf>& leaves,
     return std::tie(a.module, a.param) < std::tie(b.module, b.param);
   });
   std::vector<std::string> lines;
-  if (!deltaModel.empty()) lines.push_back("D " + deltaModel);
   auto join = [](const std::vector<long long>& v) { std::string s; for (size_t i = 0; i < v.size(); ++i) s += (i ? " " : "") + std::to_string(v[i]); return s; };
   for (auto& t : out) {
     std::string key = t.module + "/" + t.param;
@@ -244,47 +228,12 @@ inline std::vector<std::string> af2LeafLines(const std::vector<Af2Leaf>& leaves,
     lines.push_back("m " + key + "#r " + std::to_string(t.shape.size()));
     for (size_t k = 0; k < t.shape.size(); ++k) lines.push_back("m " + key + "#" + std::to_string(k) + " " + std::to_string(t.shape[k]));
   }
-  // the structure module's residue tables: the bundle's own (float32 there), two of them integer - or, for a checkpoint,
-  // which carries none, af2_tables.inc's
-  if (!shapes.has("geometryDefaultFrames")) for (auto& l : af2ResidueTableLines()) lines.push_back(l);
-  else for (auto& [name, tensor, op] : std::vector<std::tuple<const char*, const char*, const char*>>{
-         {"rigid_group_default_frame", "geometryDefaultFrames", "v"}, {"atom14_to_rigid_group", "geometryAtom14ToGroup", "i"},
-         {"atom14_rigid_group_positions", "geometryAtom14Positions", "v"}, {"atom14_mask", "geometryAtom14Mask", "v"},
-         {"atom37_to_atom14", "geometryAtom37ToAtom14", "i"}, {"atom37_mask", "geometryAtom37Mask", "v"}}) {
-    std::string n = std::to_string(shapes.size(tensor));
-    lines.push_back(std::string("p c/") + name + " " + n + " " + op + " 1 " + n + " 0 1 " + tensor + " 0 1");
-  }
+  // the structure module's residue tables, which a checkpoint does not carry (af2_tables.inc: two of them integer)
+  for (auto& l : af2ResidueTableLines()) lines.push_back(l);
   lines.push_back(std::string("m meta/multimer ") + (multimer ? "1" : "0"));
   lines.push_back(std::string("m meta/position_scale ") + (multimer ? "20.0" : "10.0"));
   lines.push_back(std::string("m meta/opm_first ") + (multimer ? "1" : "0"));
   return lines;
-}
-
-// every AF2 weight line for a page bundle: `manifest` its manifest.json, the rest as af2LeafLines
-inline std::vector<std::string> af2WeightLines(const Json& manifest, const Shapes& shapes, const std::string& deltaModel) {
-  const Json* model = manifest.get("model");
-  const Json* modelName = model ? model->get("name") : nullptr;
-  bool multimer = modelName && modelName->isString() && modelName->s.find("multimer") != std::string::npos;
-  const auto PREFIX = af2SectionPrefixes(multimer);
-  // the parameter tables: section -> {module path: {param: bundle tensor}} (nested for the confidence heads)
-  std::vector<Af2Leaf> leaves;
-  for (auto& entry : manifest.o) {
-    const std::string section = entry.first;          // (named, not a structured binding: a lambda below captures it)
-    const Json& body = entry.second;
-    if (!body.isObject()) continue;
-    const Json* params = body.get("parameters");
-    if (!params || !params->isObject()) continue;
-    if (!PREFIX.count(section)) throw std::runtime_error("an AF2 bundle section this port does not know: " + section);
-    std::function<void(const Json&, const std::string&)> walk = [&](const Json& node, const std::string& path) {
-      for (auto& [k, v] : node.o) {
-        std::string at = path.empty() ? k : path + "/" + k;
-        if (v.isString()) leaves.push_back({section, at, v.s});
-        else if (v.isObject()) walk(v, at);
-      }
-    };
-    walk(*params, "");
-  }
-  return af2LeafLines(leaves, shapes, multimer, deltaModel);
 }
 
 // every AF2 weight line for a DeepMind checkpoint as af3-any-model publishes it (alphafold2/<model>.bin.zst): each
@@ -312,7 +261,7 @@ inline std::vector<std::string> af2BlobWeightLines(const Shapes& shapes) {
         break;
       }
   }
-  return af2LeafLines(leaves, shapes, multimer, "");
+  return af2LeafLines(leaves, shapes, multimer);
 }
 
 }  // namespace lf::weights

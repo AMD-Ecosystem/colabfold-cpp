@@ -1,4 +1,4 @@
-// Which checkpoint a model directory holds, when it holds af3-any-model's published file rather than a page bundle:
+// Which checkpoint a model directory holds (af3-any-model's published file):
 // the native loader's findBlob rule (one *.bin.zst, or the one its .source names), shared by every featuriser.
 #pragma once
 
@@ -31,7 +31,7 @@ inline std::string checkpointPath(const std::string& dir) {
   }
   if (found.size() != 1)
     throw std::runtime_error(dir + " holds " + (found.empty() ? "no *.bin.zst" : "more than one *.bin.zst") +
-                             " and no manifest.json; select one checkpoint with .source");
+                             "; select one checkpoint with .source");
   return dir + "/" + found[0];
 }
 

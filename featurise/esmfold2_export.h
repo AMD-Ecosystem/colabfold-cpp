@@ -204,13 +204,7 @@ inline Esmfold2Export exportEsmfold2(const Args& args) {
     int bins = 128;
     std::string bundle = args.option("fold-bundle");
     // The native port also validates meta/contactBinsFor against the loaded distogram width.
-    if (!bundle.empty() && !std::ifstream(bundle + "/manifest.json")) bins = esmfold2BlobBins(bundle);
-    else if (!bundle.empty()) {
-      Json m = parseJson(readFile(bundle + "/manifest.json"));
-      const Json* trunk = m.get("trunk");
-      const Json* d = trunk ? trunk->get("distogramBins") : nullptr;
-      bins = d && !d->isNull() ? (int)d->n : 128;
-    }
+    if (!bundle.empty()) bins = esmfold2BlobBins(bundle);
     if (bins != 128 && bins != 64) throw std::runtime_error("a " + std::to_string(bins) + "-bin distogram: only 128 (2-52) and 64 (AF3's) are known");
     auto klass = [&](int t) {
       if (molType[t] == MOL_NONPOLYMER) return 1;
