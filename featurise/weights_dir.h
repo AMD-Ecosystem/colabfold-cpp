@@ -60,11 +60,13 @@ inline std::string weightsFlag(const std::string& a) {
 }
 
 // argv with every old spelling rewritten in place. A weights flag given twice with different values (an old and a new
-// spelling, say) is refused rather than one of them silently winning.
+// spelling, say) is refused rather than one of them silently winning - within one command: `cf-af2 --multi` takes a
+// command a model, separated by `::`, each naming its own weights (python/localfold/worker.py's "All 5").
 inline void canonicalWeightsArgs(int argc, char** argv) {
   static std::deque<std::string> keep;
   std::map<std::string, std::string> seen;
   for (int i = 1; i < argc; ++i) {
+    if (!strcmp(argv[i], "::")) { seen.clear(); continue; }
     std::string a = weightsFlag(argv[i]);
     if (a != argv[i]) { keep.push_back(a); argv[i] = keep.back().data(); }
     for (const char* name : {"--weights=", "--esmc-weights=", "--esm-weights="}) {

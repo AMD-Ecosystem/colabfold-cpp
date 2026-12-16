@@ -9,6 +9,7 @@
 #include "standalone.h"
 #include "standalone_api.h"
 #include "folding_output.h"
+#include "weights_dir.h"
 
 namespace lf::standalone {
 
@@ -527,9 +528,17 @@ static fetch::ModelWeights weightsFor(const Run& run, const std::string& port) {
     if (!run.args.option("weights-dir").empty())
       throw std::runtime_error("--weights= names the weights, --weights-dir= where they are fetched: give one");
     fetch::ModelWeights w{port, {given}};
-    for (const char* second : {"esmc-weights", "esm-weights"})
-      if (const std::string d = run.args.option(second); !d.empty()) w.dirs.push_back(d);
-    if (port == "ef2" && w.dirs.size() < 2) throw std::runtime_error("--weights= for ESMFold2 wants its ESM-C tower beside it: --esmc-weights=<dir>");
+    // each port's second model by its own flag, and only that one: a flag the port does not read is refused by name
+    const std::string own = port == "ef2" ? "esmc-weights" : port == "af3" ? "esm-weights" : "";
+    for (const std::string second : {"esmc-weights", "esm-weights"}) {
+      const std::string d = run.args.option(second);
+      if (d.empty()) continue;
+      if (second != own) throw std::runtime_error(port + " takes no --" + second + "=");
+      w.dirs.push_back(d);
+    }
+    // (ESMFold2 from af3-any-model's checkpoint wants its tower beside it; a float32 export carries it)
+    if (port == "ef2" && w.dirs.size() < 2 && !isFloat32Export(given))
+      throw std::runtime_error("--weights= for ESMFold2 wants its ESM-C tower beside it: --esmc-weights=<dir>");
     return w;
   }
   // (several GPUs, a process each: one fetches while the others wait on the lock, then find the weights there)
