@@ -12,9 +12,8 @@
 
 namespace lf {
 
-// the checkpoint's file name with its storage suffix gone (`model_1_multimer_v3`, `esmfold2_lm600m`): the
-// selected file, a symlink's target included; throws when the directory selects none
-inline std::string checkpointName(const std::string& dir) {
+// the selected checkpoint's path in `dir` (one *.bin.zst, or the one its .source names); throws when it selects none
+inline std::string checkpointPath(const std::string& dir) {
   std::vector<std::string> found;
   if (DIR* d = opendir(dir.c_str())) {
     while (dirent* e = readdir(d)) {
@@ -33,8 +32,15 @@ inline std::string checkpointName(const std::string& dir) {
   if (found.size() != 1)
     throw std::runtime_error(dir + " holds " + (found.empty() ? "no *.bin.zst" : "more than one *.bin.zst") +
                              " and no manifest.json; select one checkpoint with .source");
-  char* real = realpath((dir + "/" + found[0]).c_str(), nullptr);
-  const std::string path = real ? real : dir + "/" + found[0];
+  return dir + "/" + found[0];
+}
+
+// the checkpoint's file name with its storage suffix gone (`model_1_multimer_v3`, `esmfold2_lm600m`): the
+// selected file, a symlink's target included
+inline std::string checkpointName(const std::string& dir) {
+  const std::string selected = checkpointPath(dir);
+  char* real = realpath(selected.c_str(), nullptr);
+  const std::string path = real ? real : selected;
   free(real);
   std::string base = path.substr(path.rfind('/') + 1);
   if (base.size() <= 8 || base.compare(base.size() - 8, 8, ".bin.zst"))

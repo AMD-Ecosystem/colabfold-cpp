@@ -68,7 +68,8 @@ inline const std::vector<BlobEntry>& blobTable() {
                            ef21 = "a6d5b4833d57d5707dd1c22653e9de9e5da186be",
                            // OpenDDE-v2 (Aureka, the OpenDDE-v2 Community License; colabfold-jax converters/opendde.py)
                            opendde2 = "73fab36883c193147799069fe40ce9d3b7eb0b10",
-                           af2 = "522ab4089e8ce7776f7aa023f337d6b0c312277a";
+                           af2 = "522ab4089e8ce7776f7aa023f337d6b0c312277a",
+                           rfd4pBlob = "43ae45d2be12a7832c4105858ddf92a6277d25b2";
   static const std::vector<BlobEntry> t = {
     {"af3", "alphafold3/af3.int8.bin.zst", r2},     // (Google DeepMind's: academic, non-commercial use, terms first)
     {"chai1", "chai1/chai1.int8.bin.zst", chaiRestraints},
@@ -93,6 +94,8 @@ inline const std::vector<BlobEntry>& blobTable() {
     {"esmfold2_fast", "esmfold2/esmfold2_fast.bin.zst", ef2c4, "esmfold2/esmfold2_fast.lm.npz"},
     // ESMFold2-fast 600M and 300M (Synthyra's releases, on ESM-C 600M and 300M): int8 as the 2.1 releases are, read
     // through ef2's small walk (small_walk.cuh)
+    // RFD4-Proteina (nvidia/RFD4-Proteina, BSD 3-Clause): its state dict as records, re-stored int8, and its config.json
+    {"rfd4p", "rfd4p/rfd4p.int8.bin.zst", rfd4pBlob, "rfd4p/config.json"},
     // AlphaFold 2 (DeepMind's, CC BY 4.0): its .npz arrays as records, re-stored int8 - the walk converts at load
     {"model_1_ptm", "alphafold2/model_1_ptm.int8.bin.zst", af2},
     {"model_2_ptm", "alphafold2/model_2_ptm.int8.bin.zst", af2},
@@ -359,53 +362,6 @@ inline std::string bundle(const std::string& root, const std::string& key) {
   return dest;
 }
 
-// ---------------------------------------------------------------- RFD4-Proteina's int8 bundle
-// The bundle LocalFold's page designs with: sokrypton/rfd4-proteina-webgpu's int8 export of nvidia/RFD4-Proteina
-// (BSD 3-Clause, the Institute for Protein Design, University of Washington), at the commit LocalFold's
-// model-rfd4p-int8/ was copied from - its manifest records byte offsets into these shards, so the pin is what keeps
-// the two agreeing. Into root/model-rfd4p-int8/ in the layout every port reads: config.json, shards/<file>, and
-// manifest.json last, with a .source as a bundle has.
-inline const std::string RFD4P_INT8 =
-    "https://raw.githubusercontent.com/sokrypton/rfd4-proteina-webgpu/7e93c47674eb04febff48c24e34388209f8718c3/weights/";
-inline std::string rfd4p(const std::string& root) {
-  std::string dest = root + "/model-rfd4p-int8", manifest = dest + "/manifest.json", source = dest + "/.source";
-  auto current = [&] { return exists(manifest) && (!exists(source) || readFile(source) == RFD4P_INT8); };
-  if (current()) return dest;
-  makeDirs(dest + "/shards");
-  Lock lock(dest);
-  if (current()) return dest;
-  if (exists(source) && readFile(source) != RFD4P_INT8) {
-    printf("  rfd4p: another revision is pinned; fetching it afresh\n"); fflush(stdout);
-    emptyBundleDir(dest + "/shards");
-    std::remove(manifest.c_str());
-  }
-  { FILE* f = fopen(source.c_str(), "wb"); if (!f) throw std::runtime_error("cannot write " + source);
-    fwrite(RFD4P_INT8.data(), 1, RFD4P_INT8.size(), f); fclose(f); }
-  download(RFD4P_INT8 + "int8/manifest.json", manifest + ".fetching");
-  Json m = parseJson(readFile(manifest + ".fetching"));
-  std::vector<std::pair<std::string, long long>> files;
-  if (const Json* shards = m.get("shards"))
-    for (auto& s : shards->a)
-      if (const Json* f = s.get("file")) files.push_back({f->s, s.get("bytes") ? (long long)s.get("bytes")->n : -1});
-  if (files.empty()) throw std::runtime_error(RFD4P_INT8 + "int8/manifest.json names no shards");
-  download(RFD4P_INT8 + "config.json", dest + "/config.json");
-  std::vector<std::function<void()>> jobs;
-  size_t present = 0;
-  for (auto& file : files) {
-    std::string f = file.first, path = dest + "/shards/" + f;      // (named, not bound: C++17 captures no binding)
-    long long bytes = file.second;
-    if (exists(path) && (bytes < 0 || fileSize(path) == bytes)) { ++present; continue; }
-    jobs.push_back([=] {
-      download(RFD4P_INT8 + "int8/" + f, path);
-      if (bytes >= 0 && fileSize(path) != bytes) throw std::runtime_error(f + ": " + std::to_string(fileSize(path)) + " bytes, not " + std::to_string(bytes));
-    });
-  }
-  inParallel(jobs, [&](size_t done) { printf("  rfd4p: shard (%zu/%zu)\n", present + done, files.size()); fflush(stdout); });
-  if (rename((manifest + ".fetching").c_str(), manifest.c_str()) != 0) throw std::runtime_error("cannot rename " + manifest);
-  printf("rfd4p -> %s\n", dest.c_str()); fflush(stdout);
-  return dest;
-}
-
 // ---------------------------------------------------------------- the CCD, whole
 // wwPDB's chemical component dictionary (every component, 51,000-odd, updated weekly), stored UNCOMPRESSED in
 // <root>/ccd/components.cif: a lookup in the plain file is ~0.1 s, where inflating the 114 MB .gz is ~3 s a run. A
@@ -472,7 +428,7 @@ inline ModelWeights model(const std::string& root, const std::string& name) {
     return {"af2", {blob(root, name)}};          // (each model whole, as DeepMind published it)
   }
   if (name == "bioemu2") return {"bioemu2", {blob(root, "bioemu2")}};     // (af3-any-model's blob, read as it is)
-  if (name == "rfd4p") return {"rfd4p", {rfd4p(root)}};
+  if (name == "rfd4p") return {"rfd4p", {blob(root, "rfd4p")}};     // (and its config.json, beside it)
   // (af3-any-model's blobs, read as published - not LocalFold's int5 trunk and int3 ESM-C bundles, which are the page's)
   if (name == "ef2-fast-600m") return {"ef2", {blob(root, "esmfold2_lm600m"), blob(root, "esmc_600m")}};
   if (name == "ef2-fast-300m") return {"ef2", {blob(root, "esmfold2_lm300m"), blob(root, "esmc_300m")}};

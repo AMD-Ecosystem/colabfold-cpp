@@ -24,6 +24,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <fstream>
 #include <map>
 #include <set>
 #include <string>
@@ -33,6 +34,8 @@
 #include "../../featurise/json.h"
 #include "../../featurise/jsmath.h"
 #include "../../featurise/zstd.h"
+#include "../../featurise/blob.h"
+#include "../../featurise/checkpoint.h"
 #include "yaml.h"
 #include "contig.h"
 #include "selection.h"
@@ -208,61 +211,27 @@ struct Weights {
   bool has(const string& name) const { return index.count(name) > 0; }
 };
 
-/**
- * The PUBLISHED int8 bundle's float32 tensors, by name.
- *
- * 🔴 EVERY TABLE THIS NEEDS IS float32 IN THAT BUNDLE, which is not luck: only the matrices are
- * coded, and an embedding table is not a matrix anybody would quantise - "quantising a LayerNorm's
- * scale saves a few kilobytes and moves every number downstream of it" (src/bundle.cuh). So the
- * featuriser reads the bundle directly and a whole design needs no float checkpoint, which is the
- * difference between a run anybody can make and one that needs NVIDIA's weight terms accepted.
- */
-inline Weights readBundleWeights(const string& dir, const std::set<string>& wanted) {
+// The same tensors from af3-any-model's rfd4p.<storage>.bin.zst (NVIDIA's state dict, each `a.b.c` scope `a.b`, name
+// `c`): streamed, and left as soon as every one is found. Too small to be coded (converters/quantise.py), they are
+// float32, or float16 in the int8 and fp16 storages; a coded one is refused rather than read as if it were not.
+inline Weights readBlobWeights(const string& dir, const std::set<string>& wanted) {
   Weights w;
-  string text;
-  {
-    FILE* f = fopen((dir + "/manifest.json").c_str(), "rb");
-    if (!f) { fprintf(stderr, "no %s/manifest.json\n", dir.c_str()); exit(1); }
-    char buf[65536];
-    size_t got;
-    while ((got = fread(buf, 1, sizeof buf, f)) > 0) text.append(buf, got);
-    fclose(f);
-  }
-  const lf::Json manifest = lf::parseJson(text);
-  const lf::Json* tensors = manifest.get("tensors");
-  if (!tensors || !tensors->isObject()) {
-    fprintf(stderr, "%s/manifest.json has no tensors\n", dir.c_str());
-    exit(1);
-  }
-  size_t at = 0;
-  for (const auto& [name, rec] : tensors->o) {
-    if (!wanted.count(name)) continue;
-    const lf::Json* dtype = rec.get("dtype");
-    if (dtype && dtype->isString() && dtype->s != "float32") {
-      fprintf(stderr, "%s is %s in the bundle; this featuriser reads only its float32 tensors\n",
-              name.c_str(), dtype->s.c_str());
-      exit(1);
-    }
-    size_t elements = 1;
-    const lf::Json* shape = rec.get("shape");
-    if (shape && shape->isArray()) for (const lf::Json& d : shape->a) elements *= (size_t)d.n;
-    const lf::Json* file = rec.get("file");
-    const lf::Json* off = rec.get("byteOffset");
-    FILE* bin = fopen((dir + "/shards/" + (file ? file->s : "")).c_str(), "rb");
-    if (!bin) {
-      fprintf(stderr, "no %s/shards/%s\n", dir.c_str(), file ? file->s.c_str() : "?");
-      exit(1);
-    }
-    w.blob.resize(at + elements);
-    if (fseek(bin, (long)(off ? off->n : 0), SEEK_SET) != 0 ||
-        fread(w.blob.data() + at, 4, elements, bin) != elements) {
-      fprintf(stderr, "%s runs past its shard\n", name.c_str());
-      exit(1);
-    }
-    fclose(bin);
-    w.index["w/" + name] = {at, elements};
-    at += elements;
-  }
+  const string path = lf::checkpointPath(dir);
+  std::set<string> missing = wanted;
+  auto key = [](const lf::BlobRecord& r) { return r.scope + "." + r.name; };
+  lf::forEachBlobRecord(path, [&](const lf::BlobRecord& r) { return missing.count(key(r)) > 0; },
+                        [&](const lf::BlobRecord& r, const string& payload) {
+    if (!missing.count(key(r))) return true;
+    std::vector<float> v;            // (a coded tensor's payload is int8, its scales a record of their own: refused)
+    try { v = lf::blobFloats(r, payload, path); }
+    catch (const std::exception& e) { fprintf(stderr, "%s\n", e.what()); exit(1); }
+    const size_t at = w.blob.size(), elements = v.size();
+    w.blob.insert(w.blob.end(), v.begin(), v.end());
+    w.index["w/" + key(r)] = {at, elements};
+    missing.erase(key(r));
+    return !missing.empty();
+  });
+  if (!missing.empty()) { fprintf(stderr, "%s has no %s\n", path.c_str(), missing.begin()->c_str()); exit(1); }
   return w;
 }
 
@@ -1899,9 +1868,10 @@ int run(int argc, char** argv) {
                     "[--step=N]\n");
     return 1;
   }
-  // The bundle's own feature lists and widths, from the same config.json the port reads.
+  // The checkpoint's own feature lists and widths, from the same config.json the port reads.
   if (configPath.empty()) {
-    configPath = int8Dir.empty() ? "model-rfd4p-int8/config.json" : int8Dir + "/config.json";
+    if (int8Dir.empty()) { fprintf(stderr, "--weights=<dir> names no config.json: --config=<config.json>\n"); return 1; }
+    configPath = int8Dir + "/config.json";
   }
   string text;
   {
@@ -2411,7 +2381,7 @@ int run(int argc, char** argv) {
   if (!int8Dir.empty()) {
     std::set<string> bare;
     for (const string& k : wantedWeights) bare.insert(k.substr(2));   // drop the `w/`
-    w = readBundleWeights(int8Dir, bare);
+    w = readBlobWeights(int8Dir, bare);
   } else {
     w = readWeights(weightsDir, wantedWeights);
   }

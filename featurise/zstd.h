@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -27,14 +28,14 @@ inline bool isCompressed(const std::string& bytes) {
          (unsigned char)bytes[2] == 0x2f && (unsigned char)bytes[3] == 0xfd;
 }
 
-/**
- * The whole stream, decompressed into a string.
- *
- * 🔴 STREAMING RATHER THAN `ZSTD_getFrameContentSize`, because a frame need not declare its
- * size - a stream written without one reports UNKNOWN and a reader that trusted the field would
- * allocate nothing and silently return an empty structure.
- */
-inline std::string decompress(const std::string& in, const char* what = "input") {
+struct Api {
+  void* (*create)(); size_t (*init)(void*); size_t (*step)(void*, Out*, In*); unsigned (*isError)(size_t);
+  const char* (*errName)(size_t); size_t (*release)(void*);
+};
+// libzstd's streaming entry points, found once (`what` names the input in the refusal when none is found)
+inline const Api& api(const char* what) {
+  static Api a{};
+  if (a.create) return a;
   // 🔴 THE PROCESS ITSELF FIRST, THEN THE SYSTEM, AND BOTH PLATFORMS' NAMES. macOS ships no libzstd at all and
   // has no `.so` even where one is installed, so `libzstd.so.1` alone made every compressed structure
   // unreadable on a Mac - which is a refusal in the middle of a job rather than at its build. A port that
@@ -56,12 +57,26 @@ inline std::string decompress(const std::string& in, const char* what = "input")
     if (!f) { fprintf(stderr, "libzstd has no %s\n", n); exit(1); }
     return f;
   };
-  auto create = (void* (*)())sym("ZSTD_createDStream");
-  auto init = (size_t(*)(void*))sym("ZSTD_initDStream");
-  auto step = (size_t(*)(void*, Out*, In*))sym("ZSTD_decompressStream");
-  auto isError = (unsigned (*)(size_t))sym("ZSTD_isError");
-  auto errName = (const char* (*)(size_t))sym("ZSTD_getErrorName");
-  auto release = (size_t(*)(void*))sym("ZSTD_freeDStream");
+  a.init = (size_t(*)(void*))sym("ZSTD_initDStream");
+  a.step = (size_t(*)(void*, Out*, In*))sym("ZSTD_decompressStream");
+  a.isError = (unsigned (*)(size_t))sym("ZSTD_isError");
+  a.errName = (const char* (*)(size_t))sym("ZSTD_getErrorName");
+  a.release = (size_t(*)(void*))sym("ZSTD_freeDStream");
+  a.create = (void* (*)())sym("ZSTD_createDStream");
+  return a;
+}
+
+/**
+ * The whole stream, decompressed into a string.
+ *
+ * 🔴 STREAMING RATHER THAN `ZSTD_getFrameContentSize`, because a frame need not declare its
+ * size - a stream written without one reports UNKNOWN and a reader that trusted the field would
+ * allocate nothing and silently return an empty structure.
+ */
+inline std::string decompress(const std::string& in, const char* what = "input") {
+  const Api& z = api(what);
+  auto create = z.create; auto init = z.init; auto step = z.step; auto isError = z.isError; auto errName = z.errName;
+  auto release = z.release;
 
   void* ds = create();
   init(ds);
@@ -82,6 +97,32 @@ inline std::string decompress(const std::string& in, const char* what = "input")
   }
   release(ds);
   return out;
+}
+
+/**
+ * A zstd file decompressed a piece at a time into `sink(bytes, n)`, which returns false to stop early: a reader that
+ * wants a few records of a large blob never holds the rest.
+ */
+inline void decompressFile(const std::string& path, const std::function<bool(const char*, size_t)>& sink) {
+  const Api& z = api(path.c_str());
+  FILE* f = fopen(path.c_str(), "rb");
+  if (!f) { fprintf(stderr, "no %s\n", path.c_str()); exit(1); }
+  void* ds = z.create();
+  z.init(ds);
+  std::vector<char> in(1 << 20), out(1 << 20);
+  bool more = true;
+  size_t got;
+  while (more && (got = fread(in.data(), 1, in.size(), f)) > 0) {
+    In zi{in.data(), got, 0};
+    while (more && zi.pos < zi.size) {
+      Out zo{out.data(), out.size(), 0};
+      const size_t rc = z.step(ds, &zo, &zi);
+      if (z.isError(rc)) { fprintf(stderr, "%s: zstd: %s\n", path.c_str(), z.errName(rc)); exit(1); }
+      if (zo.pos) more = sink(out.data(), zo.pos);
+    }
+  }
+  z.release(ds);
+  fclose(f);
 }
 
 /** The file's text, decompressed if it is a zstd frame and returned as it is if it is not. */
