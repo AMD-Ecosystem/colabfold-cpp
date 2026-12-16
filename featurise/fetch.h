@@ -84,6 +84,10 @@ inline const std::vector<BlobEntry>& blobTable() {
     {"mol1", "mol1/mol1.int8.bin.zst", "1b41e3337b861081c321420c3f4a40ff9e2a6044"},
     {"esm2", "lm/esm2.bin.zst", r2},                // (chai-1's ESM2 3B: int8 as published, its only form)
     {"esmc", "lm/esmc.bin.zst", ef2c4},             // (ESMFold2's ESM-C 6B: int8 as published, its only form)
+    // (ESMFold2-fast's ESM-C 300M and 600M, int8 as published: what cf-plm reads. The folds read the page's int3
+    // bundles instead - 0.38 relRMS from the float model at 600M against int8's 1.6e-2)
+    {"esmc_300m", "lm/esmc_300m.bin.zst", ef2c4},
+    {"esmc_600m", "lm/esmc_600m.bin.zst", ef2c4},
     {"esmfold2", "esmfold2/esmfold2.bin.zst", ef2c4, "esmfold2/esmfold2.lm.npz"},
     {"esmfold2_fast", "esmfold2/esmfold2_fast.bin.zst", ef2c4, "esmfold2/esmfold2_fast.lm.npz"},
     // (ESMFold2.1: int8 as the AF3 lineage's are - 225 and 181 MB against 868 and 698 float32 - decoded on the device)
