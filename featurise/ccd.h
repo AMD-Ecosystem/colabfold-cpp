@@ -4,6 +4,7 @@
 // fetches it, into a cache (--ccd-dir=<dir>, default ~/.cache/localfold/ccd) - or, given a local CCD file
 // (--ccd=<components.cif[.gz]>, wwPDB's whole dictionary; `fetch-weights ccd` downloads it), read from that alone.
 #pragma once
+#include <climits>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -11,6 +12,7 @@
 #include <fstream>
 #include <array>
 #include <map>
+#include <mutex>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -444,26 +446,40 @@ struct CcdFile {
   std::map<std::string, std::pair<size_t, size_t>> at;   // code -> [start, end) of its block
 };
 inline const CcdFile& ccdFile(const std::string& path) {
+  static std::mutex mu;
   static std::map<std::string, CcdFile> open;
-  auto it = open.find(path);
+  std::lock_guard<std::mutex> lock(mu);
+  char resolved[PATH_MAX];
+  const std::string key = ::realpath(path.c_str(), resolved) ? std::string(resolved) : path;
+  auto it = open.find(key);
   if (it != open.end()) return it->second;
   CcdFile f;
-  if (path.size() > 3 && path.compare(path.size() - 3, 3, ".gz") == 0) {
-    FILE* p = popen(("gzip -dc " + ccdQuote(path)).c_str(), "r");
+  bool mapped = false;
+  // A FIFO without a writer must not block every reader behind the index lock.
+  int fd = ::open(key.c_str(), O_RDONLY | O_NONBLOCK);
+  struct stat st;
+  char magic[2] = {};
+  if (fd < 0 || fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) ||
+      (st.st_size >= 2 && ::read(fd, magic, 2) != 2)) {
+    if (fd >= 0) ::close(fd);
+    throw std::runtime_error("cannot read the CCD " + path);
+  }
+  // A symlink can hide the gzip suffix. Keep rejecting malformed .gz files.
+  if (std::memcmp(magic, "\x1f\x8b", 2) == 0 || (key.size() > 3 && key.compare(key.size() - 3, 3, ".gz") == 0)) {
+    ::close(fd);
+    FILE* p = popen(("gzip -dc < " + ccdQuote(key)).c_str(), "r");
     if (!p) throw std::runtime_error("cannot read " + path);
     char buf[1 << 16]; size_t n;
     while ((n = fread(buf, 1, sizeof buf, p)) > 0) f.inflated.append(buf, n);
     if (pclose(p) != 0) throw std::runtime_error(path + " did not decompress");
     f.data = f.inflated.data(); f.size = f.inflated.size();
   } else {
-    int fd = ::open(path.c_str(), O_RDONLY);
-    struct stat st;
-    if (fd < 0 || fstat(fd, &st) != 0) throw std::runtime_error("cannot read the CCD " + path);
     f.size = (size_t)st.st_size;
     void* m = f.size ? mmap(nullptr, f.size, PROT_READ, MAP_PRIVATE, fd, 0) : nullptr;
     ::close(fd);
     if (m == MAP_FAILED) throw std::runtime_error("cannot map the CCD " + path);
     f.data = (const char*)m;
+    mapped = f.size != 0;
   }
   std::string last; size_t lastAt = 0;
   for (size_t i = 0; i + 5 <= f.size;) {
@@ -479,8 +495,13 @@ inline const CcdFile& ccdFile(const std::string& path) {
     }
   }
   if (!last.empty()) f.at[last] = {lastAt, f.size};
-  if (f.at.empty()) throw std::runtime_error(path + " holds no data_ blocks: not a CCD (wwPDB's components.cif)");
-  return open.emplace(path, std::move(f)).first->second;
+  if (f.at.empty()) {
+    if (mapped && f.data) munmap((void*)f.data, f.size);
+    throw std::runtime_error(path + " holds no data_ blocks: not a CCD (wwPDB's components.cif)");
+  }
+  auto& entry = open.emplace(key, std::move(f)).first->second;
+  if (!entry.inflated.empty()) entry.data = entry.inflated.data();
+  return entry;
 }
 inline std::string ccdFileText(const std::string& path, const std::string& code) {
   std::string u = ccdCode(code);

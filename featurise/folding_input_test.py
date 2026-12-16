@@ -448,7 +448,12 @@ _condition_coordinate_1_atom.val2
             cases.append((job,'requests a database search'))
         job=request();job['sequences'][0]['protein']['unpairedMsa']='>q\nAG\n>bad\nAAA\n';cases.append((job,'aligned length 3'))
         job=request();job['bondedAtomPairs']=[[['X',1,'SG'],['X',2,'N']]];job['bondedAtomTypes']=['metalc'];cases.append((job,'coordination'))
-        job=request();job['modelSeeds']=[1,2];cases.append((job,'one seed'))
+        job=request();job['modelSeeds']=[1,2]
+        prepared_multi=self.prepare(job)
+        self.assertEqual(prepared_multi['modelSeeds'],[1,2])
+        for single_seed_model in ('af2_ptm', 'esmfold2', 'bioemu2'):
+            with self.subTest(model=single_seed_model):
+                self.prepare(job,model=single_seed_model,error='one seed')
         job=request();job['name']='../bad';cases.append((job,'filename'))
         for contents,error in cases:
             with self.subTest(error=error): self.prepare(contents,error=error)
