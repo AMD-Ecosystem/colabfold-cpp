@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "af3_export.h"
+#include "checkpoint.h"
 #include "jsmath.h"
 #include "pdb.h"
 
@@ -61,35 +62,9 @@ inline std::vector<DeclaredBond> esmfold2DeclaredBonds(const Expanded& request, 
   return retained;
 }
 
-// Match the native loader's findBlob and ef2.cu checkpoint walk selection.
-// The selected checkpoint identifier, including a symlink's resolved target,
-// determines the width; neither the directory name nor a raw cache is needed.
+// The selected checkpoint (checkpoint.h) determines the width; neither the directory name nor a raw cache is needed.
 inline int esmfold2BlobBins(const std::string& dir) {
-  std::vector<std::string> found;
-  if (DIR* d = opendir(dir.c_str())) {
-    while (dirent* e = readdir(d)) {
-      std::string n = e->d_name;
-      if (n.size() > 8 && !n.compare(n.size() - 8, 8, ".bin.zst")) found.push_back(n);
-    }
-    closedir(d);
-  }
-  if (found.size() > 1) {
-    std::ifstream src(dir + "/.source");
-    std::string url((std::istreambuf_iterator<char>(src)), std::istreambuf_iterator<char>());
-    const std::string named = url.substr(url.rfind('/') + 1);
-    for (const std::string& n : found) if (n == named) { found = {n}; break; }
-  }
-  if (found.size() != 1)
-    throw std::runtime_error(dir + " holds " + (found.empty() ? "no *.bin.zst" : "more than one *.bin.zst") +
-                             " and no manifest.json; select one checkpoint with .source");
-  char* real = realpath((dir + "/" + found[0]).c_str(), nullptr);
-  const std::string path = real ? real : dir + "/" + found[0];
-  free(real);
-  std::string base = path.substr(path.rfind('/') + 1);
-  if (base.size() <= 8 || base.compare(base.size() - 8, 8, ".bin.zst"))
-    throw std::runtime_error(path + ": selected ESMFold2 blob target must end in .bin.zst");
-  base.resize(base.size() - 8);  // .bin.zst
-  if (base.size() > 5 && !base.compare(base.size() - 5, 5, ".int8")) base.resize(base.size() - 5);
+  const std::string base = checkpointName(dir);
   if (base == "esmfold2" || base == "esmfold2_1" || base == "esmfold2_fast" || base == "esmfold2_1_fast") return 64;
   if (base == "esmfold2_lm300m" || base == "esmfold2_lm600m") return 128;
   throw std::runtime_error(dir + ": no known ESMFold2 distogram width for " + base +

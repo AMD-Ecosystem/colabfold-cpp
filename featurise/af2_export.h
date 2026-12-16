@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <fstream>
 #include <map>
 #include <set>
 #include <stdexcept>
@@ -21,6 +22,7 @@
 #include <vector>
 
 #include "af3_export.h"
+#include "checkpoint.h"
 #include "jsmath.h"
 #include "search.h"
 #include "templates.h"
@@ -347,7 +349,12 @@ inline Af2Export exportAf2(const Args& args) {
   std::string bundleDir = args.option("bundle"), weightsDir = args.option("weights");
   if (bundleDir.empty() == weightsDir.empty()) throw std::runtime_error("--bundle=<page bundle dir> or --weights=<export dir>");
   bool isMultimer;
-  if (!bundleDir.empty()) {
+  if (!bundleDir.empty() && !std::ifstream(bundleDir + "/manifest.json")) {
+    // af3-any-model's alphafold2/<model>.bin.zst: DeepMind's checkpoint, named by its model
+    const std::string name = checkpointName(bundleDir);
+    if (name.compare(0, 6, "model_")) throw std::runtime_error(bundleDir + ": " + name + " is not an AlphaFold 2 checkpoint");
+    isMultimer = name.find("multimer") != std::string::npos;
+  } else if (!bundleDir.empty()) {
     Json manifest = parseJson(readFile(bundleDir + "/manifest.json"));
     const Json* model = manifest.get("model");
     const Json* name = model ? model->get("name") : nullptr;

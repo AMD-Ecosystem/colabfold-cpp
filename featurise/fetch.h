@@ -67,7 +67,8 @@ inline const std::vector<BlobEntry>& blobTable() {
                            // confidence head, every other record theirs (colabfold-jax converters/esmfold2.py)
                            ef21 = "a6d5b4833d57d5707dd1c22653e9de9e5da186be",
                            // OpenDDE-v2 (Aureka, the OpenDDE-v2 Community License; colabfold-jax converters/opendde.py)
-                           opendde2 = "73fab36883c193147799069fe40ce9d3b7eb0b10";
+                           opendde2 = "73fab36883c193147799069fe40ce9d3b7eb0b10",
+                           af2 = "522ab4089e8ce7776f7aa023f337d6b0c312277a";
   static const std::vector<BlobEntry> t = {
     {"af3", "alphafold3/af3.int8.bin.zst", r2},     // (Google DeepMind's: academic, non-commercial use, terms first)
     {"chai1", "chai1/chai1.int8.bin.zst", chaiRestraints},
@@ -92,6 +93,17 @@ inline const std::vector<BlobEntry>& blobTable() {
     {"esmfold2_fast", "esmfold2/esmfold2_fast.bin.zst", ef2c4, "esmfold2/esmfold2_fast.lm.npz"},
     // ESMFold2-fast 600M and 300M (Synthyra's releases, on ESM-C 600M and 300M): int8 as the 2.1 releases are, read
     // through ef2's small walk (small_walk.cuh)
+    // AlphaFold 2 (DeepMind's, CC BY 4.0): its .npz arrays as records, re-stored int8 - the walk converts at load
+    {"model_1_ptm", "alphafold2/model_1_ptm.int8.bin.zst", af2},
+    {"model_2_ptm", "alphafold2/model_2_ptm.int8.bin.zst", af2},
+    {"model_3_ptm", "alphafold2/model_3_ptm.int8.bin.zst", af2},
+    {"model_4_ptm", "alphafold2/model_4_ptm.int8.bin.zst", af2},
+    {"model_5_ptm", "alphafold2/model_5_ptm.int8.bin.zst", af2},
+    {"model_1_multimer_v3", "alphafold2/model_1_multimer_v3.int8.bin.zst", af2},
+    {"model_2_multimer_v3", "alphafold2/model_2_multimer_v3.int8.bin.zst", af2},
+    {"model_3_multimer_v3", "alphafold2/model_3_multimer_v3.int8.bin.zst", af2},
+    {"model_4_multimer_v3", "alphafold2/model_4_multimer_v3.int8.bin.zst", af2},
+    {"model_5_multimer_v3", "alphafold2/model_5_multimer_v3.int8.bin.zst", af2},
     {"esmfold2_lm600m", "esmfold2/esmfold2_lm600m.int8.bin.zst", ef2c4, "esmfold2/esmfold2_lm600m.lm.npz"},
     {"esmfold2_lm300m", "esmfold2/esmfold2_lm300m.int8.bin.zst", ef2c4, "esmfold2/esmfold2_lm300m.lm.npz"},
     // (ESMFold2.1: int8 as the AF3 lineage's are - 225 and 181 MB against 868 and 698 float32 - decoded on the device)
@@ -421,8 +433,8 @@ inline std::string ccd(const std::string& root) {
 
 // ---------------------------------------------------------------- by model: what each binary reads
 // The AF3 lineage folds from af3-any-model's int8 blobs - not the registry's int5 bundles of the same names, which
-// are the website's - chai-1 with ESM2 3B beside its own; AlphaFold 2's model 1 of each whole and models 2-5 as
-// their deltas on it; ESMFold2 a trunk and its ESM-C tower - the released ESMFold2 and ESMFold2-Fast af3-any-model's
+// are the website's - chai-1 with ESM2 3B beside its own; AlphaFold 2's ten models DeepMind's arrays as published,
+// each whole; ESMFold2 a trunk and its ESM-C tower - the released ESMFold2 and ESMFold2-Fast af3-any-model's
 // float32 blobs with its ESM-C 6B, every one read as published.
 struct ModelWeights { std::string port; std::vector<std::string> dirs; };
 inline const std::vector<std::string>& af3Models() {
@@ -457,10 +469,7 @@ inline ModelWeights model(const std::string& root, const std::string& name) {
   bool monomer = name.size() == 11 && name.compare(0, 6, "model_") == 0 && name.compare(7, 4, "_ptm") == 0;
   bool multimer = name.size() == 19 && name.compare(0, 6, "model_") == 0 && name.compare(7, 12, "_multimer_v3") == 0;
   if ((monomer || multimer) && name[6] >= '1' && name[6] <= '5') {
-    std::string family = monomer ? "monomer" : "multimer";
-    ModelWeights w{"af2", {bundle(root, family)}};
-    if (name[6] != '1') w.dirs.push_back(bundle(root, family + "-" + name[6]));
-    return w;
+    return {"af2", {blob(root, name)}};          // (each model whole, as DeepMind published it)
   }
   if (name == "bioemu2") return {"bioemu2", {blob(root, "bioemu2")}};     // (af3-any-model's blob, read as it is)
   if (name == "rfd4p") return {"rfd4p", {rfd4p(root)}};
