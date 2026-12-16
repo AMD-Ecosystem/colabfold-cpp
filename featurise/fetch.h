@@ -84,12 +84,16 @@ inline const std::vector<BlobEntry>& blobTable() {
     {"mol1", "mol1/mol1.int8.bin.zst", "1b41e3337b861081c321420c3f4a40ff9e2a6044"},
     {"esm2", "lm/esm2.bin.zst", r2},                // (chai-1's ESM2 3B: int8 as published, its only form)
     {"esmc", "lm/esmc.bin.zst", ef2c4},             // (ESMFold2's ESM-C 6B: int8 as published, its only form)
-    // (ESMFold2-fast's ESM-C 300M and 600M, int8 as published: what cf-plm reads. The folds read the page's int3
-    // bundles instead - 0.38 relRMS from the float model at 600M against int8's 1.6e-2)
+    // (ESMFold2-fast's ESM-C 300M and 600M, int8 as published - 1.6e-2 relRMS from the float model, where the page's
+    // int3 bundles are 0.38 at 600M)
     {"esmc_300m", "lm/esmc_300m.bin.zst", ef2c4},
     {"esmc_600m", "lm/esmc_600m.bin.zst", ef2c4},
     {"esmfold2", "esmfold2/esmfold2.bin.zst", ef2c4, "esmfold2/esmfold2.lm.npz"},
     {"esmfold2_fast", "esmfold2/esmfold2_fast.bin.zst", ef2c4, "esmfold2/esmfold2_fast.lm.npz"},
+    // ESMFold2-fast 600M and 300M (Synthyra's releases, on ESM-C 600M and 300M): int8 as the 2.1 releases are, read
+    // through ef2's small walk (small_walk.cuh)
+    {"esmfold2_lm600m", "esmfold2/esmfold2_lm600m.int8.bin.zst", ef2c4, "esmfold2/esmfold2_lm600m.lm.npz"},
+    {"esmfold2_lm300m", "esmfold2/esmfold2_lm300m.int8.bin.zst", ef2c4, "esmfold2/esmfold2_lm300m.lm.npz"},
     // (ESMFold2.1: int8 as the AF3 lineage's are - 225 and 181 MB against 868 and 698 float32 - decoded on the device)
     {"esmfold2_1", "esmfold2/esmfold2_1.int8.bin.zst", ef21, "esmfold2/esmfold2_1.lm.npz"},
     {"esmfold2_1_fast", "esmfold2/esmfold2_1_fast.int8.bin.zst", ef21, "esmfold2/esmfold2_1_fast.lm.npz"},
@@ -460,8 +464,9 @@ inline ModelWeights model(const std::string& root, const std::string& name) {
   }
   if (name == "bioemu2") return {"bioemu2", {blob(root, "bioemu2")}};     // (af3-any-model's blob, read as it is)
   if (name == "rfd4p") return {"rfd4p", {rfd4p(root)}};
-  if (name == "ef2-fast-600m") return {"ef2", {bundle(root, "ef2-fast-600m"), bundle(root, "esmc")}};
-  if (name == "ef2-fast-300m") return {"ef2", {bundle(root, "ef2-fast-300m"), bundle(root, "esmc-300m")}};
+  // (af3-any-model's blobs, read as published - not LocalFold's int5 trunk and int3 ESM-C bundles, which are the page's)
+  if (name == "ef2-fast-600m") return {"ef2", {blob(root, "esmfold2_lm600m"), blob(root, "esmc_600m")}};
+  if (name == "ef2-fast-300m") return {"ef2", {blob(root, "esmfold2_lm300m"), blob(root, "esmc_300m")}};
   if (name == "ef2" || name == "ef2-fast")          // biohub's released ESMFold2 and ESMFold2-Fast, on ESM-C 6B
     return {"ef2", {blob(root, name == "ef2" ? "esmfold2" : "esmfold2_fast"), blob(root, "esmc")}};
   if (name == "ef2.1" || name == "ef2.1-fast")      // ...and their 2.1 releases (a retrained confidence head)
