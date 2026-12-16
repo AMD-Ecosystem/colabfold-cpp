@@ -83,10 +83,12 @@ inline Esmfold2Export exportEsmfold2(const Args& args) {
   Expanded request;
   std::vector<DeclaredBond> declaredBonds;
   bool haveJob = false;
+  double jobSeed = -1;       // the job's modelSeeds[0], recorded as job.seed (af3's): the port folds with it unless --seed
   if (!args.option("job").empty()) {
     if (!sequence.empty()) throw std::runtime_error("--job and --sequence both name the input");
     const std::string text = readFile(args.option("job"));
     Job job = jobFromJson(text);
+    if (job.hasSeed) jobSeed = job.seed;
     for (auto& note : job.notes) out.said.push_back("job: " + note);
     // the page's rule (web/app.js): a job's own alignments are AlphaFold 3's - refused, where they had been dropped in
     // silence (the fold run from each chain's own row); --a3m names an alignment instead
@@ -429,6 +431,7 @@ inline Esmfold2Export exportEsmfold2(const Args& args) {
       for (int t = 0; t < T; ++t) if (tokenToRow[t] >= 0) tokenToRow[t] = positionOfRow[tokenToRow[t]];
     }
     E.i("lm/ids", ids); E.i("lm/sequence_id", sequenceId); E.i("lm/token_to_row", tokenToRow);
+    if (jobSeed >= 0) E.m("job.seed", jobSeed);
     E.m("meta/tokens", T); E.m("meta/atoms", atoms); E.m("meta/lm_rows", (double)ids.size()); E.m("meta/classes", CLASSES);
     out.said.push_back(std::to_string(T) + " tokens, " + std::to_string(atoms) + " atoms (" + std::to_string(live) + " live), "
                        + std::to_string(ids.size()) + " tower rows -> " + args.positional);

@@ -375,7 +375,7 @@ INPUT
 
 FOLD
   --out=<path>             fold.pdb by default
-  --seed=N                 the sampler's noise (0)
+  --seed=N                 the sampler's noise (the first of the job's modelSeeds, else 0)
   --steps=N                scheduled sampler steps: 200 (134 run, the levels above sigma 256 dropped) - what
                            biohub's own fold() runs
   --passes=N               the trunk's passes (the checkpoint's: its recycles + 1, else 4)
@@ -457,7 +457,7 @@ FOLD
   --out=<path>             fold.pdb by default; sample k > 0 to <stem>_sample-<k>.pdb
   --samples=N              samples (5); a propagation runs N trajectories
   --steps=N                sampler steps (200)
-  --seed=N                 the sampler's noise (0)
+  --seed=N                 the sampler's noise (the first of the job's modelSeeds, else 0)
   --passes=N               trunk passes (4)
   --defaults               the vendor CLI's settings where unset: 8 samples
   --sampler=edm            BioEmu2's plain EDM sampler (default); edm_gd steers each denoised estimate with its

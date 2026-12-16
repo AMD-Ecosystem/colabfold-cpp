@@ -402,6 +402,15 @@ inline Bioemu2Export exportBioemu2(const Args& args) {
     for (int t = 0; t < T; ++t) any = any || mask[(size_t)s * T + t] != 0;
     nValid += any ? 1 : 0;
   }
+  // the job's modelSeeds[0] (af3's job.seed): the port folds with it unless --seed (jobFromJson's rule: the first, >= 0)
+  if (const Json* seeds = json.get("modelSeeds"); !Json::absent(seeds)) {
+    const Json* first = seeds->isArray() ? (seeds->a.empty() ? nullptr : &seeds->a[0]) : seeds;
+    if (first) {
+      const double v = jsToNumber(first);
+      if (!std::isfinite(v) || v < 0) throw std::runtime_error("modelSeeds: " + jsNumber(v) + " is not a seed");
+      E.m("job.seed", std::floor(v));
+    }
+  }
   E.m("meta/tokens", T);
   E.m("meta/atoms", N);
   E.m("meta/real_atoms", F.atoms);
