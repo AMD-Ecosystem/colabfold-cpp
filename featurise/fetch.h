@@ -43,12 +43,16 @@
 namespace lf::fetch {
 
 
-// af3-any-model's int8 blobs, each at the Hugging Face commit of the revision this port reads: chai1 at its revision 3
-// (relative chain/entity, DX and bond-trunk rows; uploaded at e9da26e6), boltz2 with Boltz's DN rows (ba282d31), the
-// rest at the commit that added AlphaFold 3's
+// af3-any-model's files. 🔴 EVERY ONE IS DOWNLOADED FROM ONE REVISION, AF3_ANY_MODEL_REVISION - the single pin every
+// port (and anything reading `featurise dump-tables`) shares; moving it is the one edit that moves them all. Each entry
+// also names `since`: the commit at which that file's bytes last changed, which is its IDENTITY in the cache (the
+// .source a fetched blob keeps), so re-pinning to a revision that leaves a file's bytes alone re-downloads nothing.
+// featurise/check_blob_pins.py holds the table to Hugging Face: each file (and companion) the same bytes at the
+// revision as at its `since` - run it after moving either.
 inline const std::string AF3_ANY_MODEL = "https://huggingface.co/sokrypton/af3-any-model/resolve/";
+inline const std::string AF3_ANY_MODEL_REVISION = "43ae45d2be12a7832c4105858ddf92a6277d25b2";
 inline const std::string AF3_ANY_MODEL_R2 = "98f787eacd6e49cdba88e044622773a8702f03fe";   // (a blob with no .source)
-struct BlobEntry { std::string name, file, commit, companion = ""; };   // (companion: a file beside it, the same commit)
+struct BlobEntry { std::string name, file, since, companion = ""; };   // (companion: a file beside it, fetched with it)
 inline const std::vector<BlobEntry>& blobTable() {
   static const std::string r2 = AF3_ANY_MODEL_R2, r3 = "e9da26e648c80d7127d4fe31cd41deb288eb2c3a",
                            boltzDn = "ba282d31e471ec044458e8653dcbbe22150ff346",
@@ -59,6 +63,10 @@ inline const std::vector<BlobEntry>& blobTable() {
                            // biohub's ESMFold2 and ESMFold2-Fast at blob convention 4 (451 s_inputs rows, DN kept),
                            // float32 - the walk's (ef2/make_walk.py) - with each one's language-model shim beside it
                            ef2c4 = "6527d516857d9006063536809505951e2c30df9f",
+                           // ...and their int8 forms (225 and 181 MB against 868 and 698), decoded on the device as
+                           // ESMFold2.1's are: the default since 2026-12-16
+                           ef2Int8 = "03af70e16f4f9f007fb5ae06f7f22c6434b8fca0",
+                           ef2FastInt8 = "3c26c53945b62a0ad3d02b2cd9ee2f94560f033d",
                            // biohub's ESMFold2.1 and ESMFold2.1-Fast (2026-12-03): the two above with a retrained
                            // confidence head, every other record theirs (colabfold-jax converters/esmfold2.py)
                            ef21 = "a6d5b4833d57d5707dd1c22653e9de9e5da186be",
@@ -85,8 +93,8 @@ inline const std::vector<BlobEntry>& blobTable() {
     // (ESMFold2-fast's ESM-C 300M and 600M, int8 as published - 1.6e-2 relRMS from the float model)
     {"esmc_300m", "lm/esmc_300m.bin.zst", ef2c4},
     {"esmc_600m", "lm/esmc_600m.bin.zst", ef2c4},
-    {"esmfold2", "esmfold2/esmfold2.bin.zst", ef2c4, "esmfold2/esmfold2.lm.npz"},
-    {"esmfold2_fast", "esmfold2/esmfold2_fast.bin.zst", ef2c4, "esmfold2/esmfold2_fast.lm.npz"},
+    {"esmfold2", "esmfold2/esmfold2.int8.bin.zst", ef2Int8, "esmfold2/esmfold2.lm.npz"},
+    {"esmfold2_fast", "esmfold2/esmfold2_fast.int8.bin.zst", ef2FastInt8, "esmfold2/esmfold2_fast.lm.npz"},
     // ESMFold2-fast 600M and 300M (Synthyra's releases, on ESM-C 600M and 300M): int8 as the 2.1 releases are, read
     // through ef2's small walk (small_walk.cuh)
     // RFD4-Proteina (nvidia/RFD4-Proteina, BSD 3-Clause): its state dict as records, re-stored int8, and its config.json
@@ -224,13 +232,14 @@ inline std::string blob(const std::string& root, const std::string& name) {
   if (!entry) throw std::runtime_error("af3-any-model has no blob named " + name);
   const std::string& file = entry->file;
   std::string dest = root + "/af3am-" + name, path = dest + "/" + file.substr(file.rfind('/') + 1), source = dest + "/.source";
-  std::string url = AF3_ANY_MODEL + entry->commit + "/" + file;
-  // 🔴 A BLOB REMEMBERS WHICH COMMIT IT CAME FROM (<dir>/.source): a new revision keeps the file name,
+  // url: where it is fetched from (the one revision); identity: which bytes those are (the commit they date from)
+  std::string url = AF3_ANY_MODEL + AF3_ANY_MODEL_REVISION + "/" + file, identity = AF3_ANY_MODEL + entry->since + "/" + file;
+  // 🔴 A BLOB REMEMBERS WHICH BYTES IT HOLDS (<dir>/.source, the identity): a new revision keeps the file name,
   // so without it a re-pin would fold with the old bytes for ever. A blob with no .source predates it and is r2's.
   const std::string companion = entry->companion.empty() ? "" : dest + "/" + entry->companion.substr(entry->companion.rfind('/') + 1);
   auto current = [&] {
     return exists(path) && (companion.empty() || exists(companion)) &&
-           (exists(source) ? readFile(source) == url : AF3_ANY_MODEL + AF3_ANY_MODEL_R2 + "/" + file == url);
+           (exists(source) ? readFile(source) == identity : AF3_ANY_MODEL + AF3_ANY_MODEL_R2 + "/" + file == identity);
   };
   if (current()) return dest;
   if (name == "af3" && !acceptedAf3Terms())
@@ -298,12 +307,12 @@ inline std::string blob(const std::string& root, const std::string& name) {
     if (fileSize(joined) != size) throw std::runtime_error(url + ": " + std::to_string(fileSize(joined)) + " bytes, not " + std::to_string(size));
     if (rename(joined.c_str(), path.c_str()) != 0) throw std::runtime_error("cannot rename " + joined);
     if (!companion.empty()) {
-      download(AF3_ANY_MODEL + entry->commit + "/" + entry->companion, companion + ".part");
+      download(AF3_ANY_MODEL + AF3_ANY_MODEL_REVISION + "/" + entry->companion, companion + ".part");
       if (rename((companion + ".part").c_str(), companion.c_str()) != 0) throw std::runtime_error("cannot rename " + companion + ".part");
     }
     FILE* f = fopen(source.c_str(), "wb");
     if (!f) throw std::runtime_error("cannot write " + source);
-    fwrite(url.data(), 1, url.size(), f); fclose(f);
+    fwrite(identity.data(), 1, identity.size(), f); fclose(f);
   }
   printf("%s -> %s\n", name.c_str(), dest.c_str()); fflush(stdout);
   return dest;

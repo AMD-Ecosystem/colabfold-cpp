@@ -1,13 +1,14 @@
 // `featurise dump-tables`: every data table the featurisers read, as one JSON object on stdout - the reference
 // conformers, the per-family conformer sets, the modified-residue parents, the standard components, the element
 // symbols, the MSA alphabet, the family aliases, the dialect matrix (dialects.inc, as its cells are written) and the
-// crosslinkers. A downstream port that keeps its own copy of these tables (colabfold-js, the web featuriser) holds
+// crosslinkers, and the af3-any-model files the fetcher downloads (one revision, each file's identity commit). A downstream port that keeps its own copy of these tables (colabfold-js, the web featuriser) holds
 // itself to this dump rather than to these files, so the data flows one way and neither side parses the other's source.
 // Numbers are written as %.17g, which reads back to the identical double.
 #pragma once
 #include <cstdio>
 #include <string>
 #include "crosslinks.h"
+#include "fetch.h"
 #include "tables.h"
 
 namespace lf::dump {
@@ -138,7 +139,17 @@ inline int dumpTablesMain() {
   printf("], \"aliases\": "); pairs(crosslinkerAliases());
   printf(", \"nhsAtoms\": "); pairs(crosslinkNhsAtoms());
   printf(", \"diazirineAtoms\": "); pairs(crosslinkDiazirineAtoms());
-  printf("}\n}\n");
+  printf("}");
+  // af3-any-model's files: the one revision they are fetched from, and each file's identity commit (fetch.h)
+  key("blobs", first);
+  printf("{\"revision\": "); str(lf::fetch::AF3_ANY_MODEL_REVISION); printf(", \"files\": [");
+  for (size_t i = 0; i < lf::fetch::blobTable().size(); ++i) {
+    const auto& b = lf::fetch::blobTable()[i];
+    printf(i ? ", {\"name\": " : "{\"name\": "); str(b.name);
+    printf(", \"file\": "); str(b.file); printf(", \"since\": "); str(b.since);
+    printf(", \"companion\": "); str(b.companion); printf("}");
+  }
+  printf("]}\n}\n");
   return 0;
 }
 

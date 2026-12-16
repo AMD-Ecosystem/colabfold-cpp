@@ -21,6 +21,9 @@ then the web):
 - `featurise/crosslinkers.inc` is generated from af3-any-model: `python -m alphafold3.common.crosslinks --export
   crosslinkers.json` there, then `python3 featurise/gen_crosslinkers.py crosslinkers.json <commit>` (`--check` to
   compare).
+- `featurise/fetch.h` downloads every af3-any-model file from ONE revision (`AF3_ANY_MODEL_REVISION`), each file keeping
+  the commit its bytes date from as its cache identity, so a re-pin downloads only what changed.
+  `python3 featurise/check_blob_pins.py <featurise binary>` holds the table to Hugging Face (run it after moving either).
 - `featurise dump-tables` prints every table as JSON, which is how a downstream copy (colabfold-js's) is held to these.
 
 Build it through a port: `bash build.sh featurise` in colabfold-cuda or colabfold-metal (g++ -std=c++17 -O2
