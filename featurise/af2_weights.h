@@ -18,6 +18,7 @@
 // <offset> <strides>`, `z <name> <length>`, `c`/`I <name> <length> <values>`, `m <name> <value>`.
 #pragma once
 #include <algorithm>
+#include <cstring>
 #include <fstream>
 #include <functional>
 #include <iterator>
@@ -248,6 +249,21 @@ inline std::vector<std::string> af2BlobWeightLines(const Shapes& shapes) {
       {"evoformer/evoformer_iteration/", "evoformerStack"}, {"evoformer/extra_msa_stack/", "extraMsaStack"},
       {"evoformer/template_embedding/", multimer ? "embedding" : "templateEmbedding"}, {"structure_module/", "structureModule"},
       {"evoformer/", "embedding"}, {"", "confidenceHeads"}};
+  // a template-free model has none of the three template groups and every other model all three; some of them is a
+  // damaged checkpoint, refused rather than folded with the template's torsion rows quietly dropped (af2.cu sets T = 0
+  // without template_single_embedding)
+  {
+    std::map<std::string, int> groups;
+    for (const char* g : {"evoformer/template_embedding/", "evoformer/template_single_embedding/", "evoformer/template_projection/"}) {
+      groups[g] = 0;
+      for (auto& kv : shapes.shape) if (!kv.first.compare(0, root.size() + strlen(g), root + g)) ++groups[g];
+    }
+    int present = 0; std::string missing;
+    for (auto& [g, n] : groups) { if (n) ++present; else missing += (missing.empty() ? "" : ", ") + g; }
+    if (present && present < 3)
+      throw std::runtime_error("this AlphaFold 2 checkpoint has part of a template embedder (no " + missing + "): a "
+                               "template-free model has none of it and every other model all of it");
+  }
   const auto PREFIX = af2SectionPrefixes(multimer);
   std::vector<Af2Leaf> leaves;
   for (auto& [name, dims] : shapes.shape) {

@@ -530,7 +530,10 @@ inline void finalizeAll(const fs::path& jobPath, const fs::path& output, const s
     const std::string fname = entry.path().filename().string();
     if (fname.rfind(prefix, 0) != 0 || entry.path().extension() != ".cif") continue;
     const std::string tail = fname.substr(prefix.size(), fname.size() - prefix.size() - 4);
-    if (model == "bioemu2" ? isBioemuSidecarTail(tail) : isAf3SidecarTail(tail))
+    // (only this fold's: a sample file older than the job this fold was prepared from is a previous run's, and finalising
+    // it again would renumber its residues a second time or refuse after a fold that succeeded)
+    if ((model == "bioemu2" ? isBioemuSidecarTail(tail) : isAf3SidecarTail(tail))
+        && fs::last_write_time(entry.path()) >= fs::last_write_time(jobPath))
       sidecars.push_back(entry.path());
   }
   std::sort(sidecars.begin(), sidecars.end());

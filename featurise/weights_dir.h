@@ -9,6 +9,7 @@
 #pragma once
 #include <dirent.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 #include <cstdio>
 #include <cstdlib>
@@ -46,7 +47,9 @@ inline bool isFloat32Export(const std::string& dir) {
 // The same, exiting with the message (for a main).
 inline bool isFloat32ExportOrExit(const std::string& dir) {
   try { return isFloat32Export(dir); }
-  catch (const std::exception& e) { fprintf(stderr, "%s\n", e.what()); exit(1); }
+  // (_exit, not exit: cf-af2 --multi calls this on a lane thread while the others upload weights, and exit()'s static
+  // destructors and CUDA teardown can hang on their locks)
+  catch (const std::exception& e) { fprintf(stderr, "%s\n", e.what()); fflush(nullptr); _exit(1); }
 }
 
 // An argument with an old weights spelling rewritten to its name; any other argument as it is.

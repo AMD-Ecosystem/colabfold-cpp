@@ -33,9 +33,8 @@ struct Api {
   const char* (*errName)(size_t); size_t (*release)(void*);
 };
 // libzstd's streaming entry points, found once (`what` names the input in the refusal when none is found)
-inline const Api& api(const char* what) {
-  static Api a{};
-  if (a.create) return a;
+inline Api loadApi(const char* what) {
+  Api a{};
   // 🔴 THE PROCESS ITSELF FIRST, THEN THE SYSTEM, AND BOTH PLATFORMS' NAMES. macOS ships no libzstd at all and
   // has no `.so` even where one is installed, so `libzstd.so.1` alone made every compressed structure
   // unreadable on a Mac - which is a refusal in the middle of a job rather than at its build. A port that
@@ -63,6 +62,12 @@ inline const Api& api(const char* what) {
   a.errName = (const char* (*)(size_t))sym("ZSTD_getErrorName");
   a.release = (size_t(*)(void*))sym("ZSTD_freeDStream");
   a.create = (void* (*)())sym("ZSTD_createDStream");
+  return a;
+}
+// (built once, under C++'s guarantee for a function-local static: two threads decompressing at once - cf-ef2 --batch's
+// featuriser and its reporter - never see a half-filled table)
+inline const Api& api(const char* what) {
+  static const Api a = loadApi(what);
   return a;
 }
 
@@ -120,6 +125,14 @@ inline void decompressFile(const std::string& path, const std::function<bool(con
       if (z.isError(rc)) { fprintf(stderr, "%s: zstd: %s\n", path.c_str(), z.errName(rc)); exit(1); }
       if (zo.pos) more = sink(out.data(), zo.pos);
     }
+  }
+  // (a last step that filled the output buffer may leave decoded bytes inside the decoder: flushed with no input)
+  for (In none{nullptr, 0, 0}; more;) {
+    Out zo{out.data(), out.size(), 0};
+    const size_t rc = z.step(ds, &zo, &none);
+    if (z.isError(rc)) { fprintf(stderr, "%s: zstd: %s\n", path.c_str(), z.errName(rc)); exit(1); }
+    if (zo.pos) more = sink(out.data(), zo.pos);
+    if (zo.pos < zo.size) break;
   }
   z.release(ds);
   fclose(f);

@@ -1,3 +1,4 @@
+#include <chrono>
 #include "chem.h"
 #include "folding_output.h"
 #include "standalone_api.h"
@@ -74,7 +75,12 @@ int main() {
       write(pubDir / (stem + "_summary_confidences.json"), "{}");
     }
     write(pubDir / "fold_sample_ctrl.cif", "UNRELATED_SENTINEL\n");
+    // a previous run's sample, older than the job this fold was prepared from: left as it is, never finalised again
+    write(pubDir / "fold_seed9_sample0.cif", "STALE_SENTINEL\n");
+    fs::last_write_time(pubDir / "fold_seed9_sample0.cif", fs::last_write_time(pubDir / "job.json") - std::chrono::hours(1));
     finalizeAll(pubDir / "job.json", pubDir / "fold.cif", "alphafold3");
+    if (read(pubDir / "fold_seed9_sample0.cif") != "STALE_SENTINEL\n")
+      throw std::runtime_error("finalizeAll finalised a previous run's sample fold_seed9_sample0.cif");
     if (read(pubDir / "fold_sample_ctrl.cif") != "UNRELATED_SENTINEL\n")
       throw std::runtime_error("finalizeAll touched unrelated file fold_sample_ctrl.cif");
     for (const std::string stem : {"fold", "fold_seed1_sample0", "fold_seed2_sample0"}) {

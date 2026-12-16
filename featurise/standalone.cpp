@@ -62,6 +62,9 @@ static void checkCifJobFlags(const std::vector<std::string>& flags, const std::s
       throw std::runtime_error("--seeds is only supported for af3-family models");
     if (n == "physicality" && port != "bioemu2")
       throw std::runtime_error("--physicality is only supported for bioemu2");
+    if (n == "embeddings-only")
+      throw std::runtime_error("--embeddings-only writes no structure, and a CIF --job publishes one: fold the job, or give "
+                               "its input as --sequence/--job=<json>");
   }
   Args a(flags);
   const std::string phys = a.option("physicality", "high_quality");
@@ -669,6 +672,8 @@ static std::vector<std::string> BATCH_DIRS;
 static const std::set<std::string>& readsInput(const std::string& port);
 static int af3Batch(Run& run, const std::vector<std::string>& foldArgs, const std::vector<std::string>& extra,
                     int (*fold)(int, char**), const char* argv0) {
+  if (!run.args.option("prepared").empty())     // (the command's input flags reach every line: one file for all of them)
+    throw std::runtime_error("--prepared names one file and --batch folds many: put it on the CIF line it belongs to");
   std::ifstream file(run.args.option("batch"));
   if (!file) throw std::runtime_error("cannot read " + run.args.option("batch"));
   std::vector<std::vector<std::string>> lines;
@@ -724,10 +729,18 @@ static int af3Batch(Run& run, const std::vector<std::string>& foldArgs, const st
   a.push_back("--out=" + os);
   a.push_back("--wait-input=0");
   int code = runFold(fold, a);
-  if (code == 0) {
-    const std::string family = lf::input::canonicalFamily("af3", run.model);
-    for (size_t k = 0; k < lines.size(); ++k)
-      if (cifLines[k]) lf::input::finalizeAll(BATCH_DIRS[k] + "/job.json", outs[k], family);
+  // (each CIF line that folded is published - "the folds before it stand" - even when a later line failed: a line folded
+  // when its output is no older than the job it was prepared from)
+  const std::string family = lf::input::canonicalFamily("af3", run.model);
+  namespace fs = lf::input::fs;
+  for (size_t k = 0; k < lines.size(); ++k) {
+    if (!cifLines[k]) continue;
+    const std::string jobJson = BATCH_DIRS[k] + "/job.json";
+    std::error_code e1, e2;
+    const auto made = fs::last_write_time(outs[k], e1), prepared = fs::last_write_time(jobJson, e2);
+    if (e1 || e2 || made < prepared) continue;
+    try { lf::input::finalizeAll(jobJson, outs[k], family); }
+    catch (const std::exception& e) { fprintf(stderr, "Error (%s): %s\n", outs[k].c_str(), e.what()); code = 1; }
   }
   return code;
 }
@@ -839,6 +852,8 @@ static std::atomic<int> EF2_BATCH_FAILED{0};
 static std::atomic<bool> EF2_BATCH_REPORTED{false};
 static int ef2Batch(Run& run, const std::vector<std::string>& serverArgs, const std::vector<std::string>& extra,
                     int (*fold)(int, char**), const char* argv0) {
+  if (!run.args.option("prepared").empty())     // (the command's input flags reach every line: one file for all of them)
+    throw std::runtime_error("--prepared names one file and --batch folds many: put it on the CIF line it belongs to");
   std::ifstream file(run.args.option("batch"));
   if (!file) throw std::runtime_error("cannot read " + run.args.option("batch"));
   struct Line { std::string out; std::vector<std::string> input, job; bool cif = false; };
@@ -967,10 +982,11 @@ static int ef2(Run& run, int (*fold)(int, char**), const char* argv0) {
   if (cifInput) checkCifJobFlags(run.list, run.out, "ef2");
   else if (run.args.option("batch").empty()) checkNonCifFlags(run.list);
   fetch::ModelWeights w = weightsFor(run, "ef2");
-  std::string trunk = w.dirs[0], tower = w.dirs[1];
+  const std::string trunk = w.dirs[0];
   // (the experimental tier zeroes the alignment's features and has no MSA encoder: an alignment there is read by
   // nothing, so it was refused above rather than dropped; the released ef2-fast reads its profile, ef2 also encodes it)
-  std::vector<std::string> foldArgs = {"--weights=" + trunk, "--esmc-weights=" + tower};
+  std::vector<std::string> foldArgs = {"--weights=" + trunk};
+  if (w.dirs.size() > 1) foldArgs.push_back("--esmc-weights=" + w.dirs[1]);   // (a float32 export carries its tower: none)
   if (!run.args.option("batch").empty()) {          // (--batch: the server's flags only - a line's own go to its job)
     if (!run.args.option("out").empty()) throw std::runtime_error("--batch names each fold's output on its line: no --out");
     for (auto& f : run.foldFlags()) if (flagName(f) != "batch" && !EF2_JOB_FLAGS.count(flagName(f))) foldArgs.push_back(f);
