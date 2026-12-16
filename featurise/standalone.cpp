@@ -723,12 +723,6 @@ static int af3Batch(Run& run, const std::vector<std::string>& foldArgs, const st
   return code;
 }
 
-// The fold's precision: --fast unless the command names --exact (the float32 oracle path), which reaches the fold
-// through foldFlags() itself. Both repositories' ports take --fast; colabfold-cuda's take it as their default as well.
-inline std::vector<std::string> precisionFlag(const Run& run) {
-  for (auto& a : run.list) if (a == "--exact") return {};
-  return {"--fast"};
-}
 
 static int runSinglePort(Run& run, const std::string& port, bool cifInput,
                          const std::vector<std::string>& extra, std::vector<std::string> foldArgs,
@@ -777,7 +771,6 @@ static int af3(Run& run, int (*fold)(int, char**), const char* argv0) {
   std::vector<std::string> foldArgs = {"--weights=" + w.dirs[0], "--family=" + run.model};
   if (w.dirs.size() > 1) foldArgs.push_back("--esm-weights=" + w.dirs[1]);       // (chai-1's ESM2 3B)
   foldArgs.push_back("--fold");
-  for (auto& f : precisionFlag(run)) foldArgs.push_back(f);
   for (auto& f : without(run.foldFlags(), {"batch", "out"})) foldArgs.push_back(f);
   std::vector<std::string> extra = {"--no-weights", "--family=" + run.model};
   if (WIDE_TOKENS) extra.push_back("--wide-tokens");
@@ -819,7 +812,6 @@ static int af2(Run& run, int (*fold)(int, char**), const char* argv0) {
   fetch::ModelWeights w = weightsFor(run, "af2");
   std::string bundle = w.dirs[0];
   std::vector<std::string> foldArgs = {"--weights=" + bundle};
-  for (auto& f : precisionFlag(run)) foldArgs.push_back(f);
   std::string warm = af2WarmShape(run.args);
   if (!warm.empty()) foldArgs.push_back("--warm=" + warm);
   for (auto& f : run.foldFlags({"recycles"})) if (flagName(f) != "seed") foldArgs.push_back(f);   // (--seed: the alignment's)
@@ -970,7 +962,6 @@ static int ef2(Run& run, int (*fold)(int, char**), const char* argv0) {
   // (the experimental tier zeroes the alignment's features and has no MSA encoder: an alignment there is read by
   // nothing, so it was refused above rather than dropped; the released ef2-fast reads its profile, ef2 also encodes it)
   std::vector<std::string> foldArgs = {"--weights=" + trunk, "--esmc-weights=" + tower};
-  for (auto& f : precisionFlag(run)) foldArgs.push_back(f);
   if (!run.args.option("batch").empty()) {          // (--batch: the server's flags only - a line's own go to its job)
     if (!run.args.option("out").empty()) throw std::runtime_error("--batch names each fold's output on its line: no --out");
     for (auto& f : run.foldFlags()) if (flagName(f) != "batch" && !EF2_JOB_FLAGS.count(flagName(f))) foldArgs.push_back(f);
@@ -996,7 +987,6 @@ static int bioemu2(Run& run, int (*fold)(int, char**), const char* argv0) {
   else checkNonCifFlags(run.list);
   fetch::ModelWeights w = weightsFor(run, "bioemu2");
   std::vector<std::string> foldArgs = {"--weights=" + w.dirs[0]};
-  for (auto& f : precisionFlag(run)) foldArgs.push_back(f);
   for (auto& f : run.foldFlags()) if (!BIOEMU2_INPUT.count(flagName(f))) foldArgs.push_back(f);
   std::vector<std::string> extra;
   for (auto& f : ccdFlag(run)) extra.push_back(f);

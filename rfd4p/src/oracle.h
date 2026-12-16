@@ -1413,7 +1413,7 @@ inline Scores refoldDesign(const Array& full, const std::vector<double>& fullCwi
       const bool multimer = spec->model.find("multimer") != std::string::npos;
       const std::string cmd = "'" + run.binary + "' --job='" + base + "_job.json' --model=" + spec->model + " --out='" + base +
                               "_model.pdb' --recycles=3 --tolerance=" + (multimer ? "0.5" : "0") +
-                              " --msa-mask=0 --template-pad=zero --seed=0 --fast --raw-confidences > '" + base + "_af2.log' 2>&1";
+                              " --msa-mask=0 --template-pad=zero --seed=0 --raw-confidences > '" + base + "_af2.log' 2>&1";
       if (std::system(cmd.c_str()) != 0) refuse("AF2 failed on " + stem(run, *spec) + " - see " + base + "_af2.log");
       r.confidences = extractConfidenceMetrics(af2Summary(base, p.foldOrder, p.foldLengths, spec->model), p.foldToIid,
                                                r.chainOfInterest);
