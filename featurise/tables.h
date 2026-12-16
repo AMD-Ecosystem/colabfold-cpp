@@ -70,6 +70,14 @@ struct FamilyFlags {             // (dialect.h familyFlagsOf: each field from it
   bool unknownMasked;               // opendde_v2: an unknown polymer residue a masked position - no MSA or template identity
   bool msaFree;                     // helico: no MSA module, and the profile and deletion mean zero (no alignment signal)
   bool ccdIdealConformers;          // helico: standard residues on the CCD's ideal coordinates (the dictionary's own)
+  bool templateResolvedOnly;        // all but alphafold3: a template residue unresolved in the structure is a gap (AF3 reads
+                                    // the chain's whole sequence, so an unresolved residue keeps its restype)
+  bool templateUncoveredChainGap;   // all but alphafold3, intellifold2: a chain a template slot does not cover keeps the gap
+                                    // (those two pad it with zeros: empty_template_features, _pad_to)
+  bool protenixTemplateSlots;       // protenix2, mol1, opendde: each chain's templates padded to the slot count before chains join
+  bool rdkitCcdBonds;               // boltz2: the dictionary's bonds typed by RDKit's aromaticity
+  bool ccdRestype;                  // protenix2, mol1, opendde: a component's restype from its own CCD type and letter
+  std::string familyMsa;            // the family's own MSA rows: "boltz2", "intellifold2", "rosettafold3", "protenix", or ""
 };
 // shared/af3/featurise/boltz2-conformers.js: a residue's stored atoms in Boltz-2's raw frame
 struct RawAtom { const char* name; double x, y, z; };

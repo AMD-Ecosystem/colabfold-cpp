@@ -185,6 +185,17 @@ inline FamilyFlags familyFlagsOf(const DialectRow& r) {
   f.unknownMasked = flag(r, "unknownMasked");
   f.msaFree = flag(r, "msaFree");
   f.ccdIdealConformers = flag(r, "ccdIdealConformers");
+  f.templateResolvedOnly = flag(r, "templateResolvedOnly");
+  f.templateUncoveredChainGap = flag(r, "templateUncoveredChainGap");
+  f.protenixTemplateSlots = flag(r, "protenixTemplateSlots");
+  f.rdkitCcdBonds = flag(r, "rdkitCcdBonds");
+  f.ccdRestype = flag(r, "ccdRestype");
+  {
+    std::string v = cell(r, "familyMsa");
+    if (v == "null") f.familyMsa = "";
+    else if (v == "s:boltz2" || v == "s:intellifold2" || v == "s:rosettafold3" || v == "s:protenix") f.familyMsa = v.substr(2);
+    else refuse(r, "familyMsa", v);
+  }
   return f;
 }
 

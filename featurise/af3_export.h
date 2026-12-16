@@ -186,7 +186,6 @@ inline void addTemplates(Af3Export& out, const Args& args, const Batch& batch, c
   }
   struct SlotMask { TemplateSlot slot; std::vector<float> mask; };
   std::vector<SlotMask> slots;
-  const std::string familyOfTemplates = D.base.empty() ? D.name : D.base;
   const bool atomisedShareTemplate = !D.rosettafold3TemplateFeatures;
   auto buildPart = [&](const TemplatePart& p, int k) {
     std::function<int(int)> tokenOf = [&, chain = p.queryChain](int residue) {
@@ -203,7 +202,7 @@ inline void addTemplates(Af3Export& out, const Args& args, const Batch& batch, c
     o.mapping = p.hasMapping ? &p.mapping : nullptr;
     if (D.rosettafold3TemplateFeatures) o.atomizedCenters = &batch.modifiedSpans;
     o.policy.modified = D.templateModified; o.policy.altlocFirst = D.templateAltlocFirst;
-    o.policy.seqres = D.name == "alphafold3";   // (AF3 reads a template chain's whole sequence: an unresolved residue keeps its restype)
+    o.policy.seqres = !D.templateResolvedOnly;   // (AF3 reads a template chain's whole sequence: an unresolved residue keeps its restype)
     // Authored coordinates bypass search-hit rewriting; OpenBind's restype policy is model-facing.
     if (p.coordinateTarget && o.policy.modified != 3) o.policy.modified = 0;
     Built b = buildTemplate(o);
@@ -336,8 +335,7 @@ inline void addTemplates(Af3Export& out, const Args& args, const Batch& batch, c
   // before concatenating chains: a chain with no template is one GAP slot then zero (ALA) slots, and a chain with k
   // templates has zero slots after its k-th (protenix/data/template/template_featurizer.py:150-195,
   // template_utils.py:178-186; mol/data/template/template_featurizer.py:190; opendde ...:110)
-  const bool protenixTemplates = familyOfTemplates == "protenix2" || familyOfTemplates == "mol1" || familyOfTemplates == "opendde";
-  if (protenixTemplates) for (size_t k = 1; k < slots.size(); ++k) {
+  if (D.protenixTemplateSlots) for (size_t k = 1; k < slots.size(); ++k) {
     auto& slot = slots[k].slot;
     std::set<int> coveredChains;
     for (int t = 0; t < tokens; ++t) if (slot.aatype[t] != GAP_AATYPE) coveredChains.insert(batch.asymId[t]);
@@ -407,7 +405,7 @@ inline void addTemplates(Af3Export& out, const Args& args, const Batch& batch, c
     int empty = N_TEMPLATES - (int)slots.size();
     if (empty > 0 && D.templateGapWhereNoAtoms) passes.push_back({empty, false, 0, 21, false});   // (openbind0: every empty slot GAP)
     else if (slots.empty() && D.emptyTemplateGapAll) passes.push_back({empty, false, 0, 21, false});   // (opendde_v2: no template, all GAP)
-    else if (empty > 0 && D.emptyTemplateAatype >= 0 && (slots.empty() || !protenixTemplates)) {
+    else if (empty > 0 && D.emptyTemplateAatype >= 0 && (slots.empty() || !D.protenixTemplateSlots)) {
       passes.push_back({1, false, 0, D.emptyTemplateAatype, false});
       if (empty > 1) passes.push_back({empty - 1, false, 0, 0, false});
     } else if (empty > 0) passes.push_back({empty, false, 0, 0, false});
@@ -420,7 +418,7 @@ inline void addTemplates(Af3Export& out, const Args& args, const Batch& batch, c
     if (p.real) {
       const TemplateSlot& slot = slots[p.slot].slot;
       std::vector<int> aatype = slot.aatype;
-      if (D.name == "alphafold3" || familyOfTemplates == "intellifold2") {
+      if (!D.templateUncoveredChainGap) {
         // AF3 pads a chain this template does not cover with zeros (empty_template_features, _pad_to), not the gap; an
         // unaligned residue of a covered chain stays the gap. IntelliFold pads the same way
         std::set<int> coveredChain;
@@ -612,7 +610,7 @@ inline Af3Export exportAf3(const Args& args) {
   std::vector<bool> topologyCovalentBonds, topologySingleBonds;
   std::vector<std::vector<JobTemplate>> jobTemplates;
   ComponentSource components(args);
-  components.rdkitBonds = familyBase(familyName) == "boltz2";
+  components.rdkitBonds = D.rdkitCcdBonds;
   Alignment alignment;
   bool annotated = args.has("annotated-topology");
   bool jobAlignment = false;
@@ -987,8 +985,7 @@ inline Af3Export exportAf3(const Args& args) {
   o.dnaGapMsa = D.dnaGapMsa; o.modifiedLeavingAtEnds = D.modifiedLeavingAtEnds;
   o.modifiedNucleotideKeepsOp3 = D.modifiedNucleotideKeepsOp3; o.modifiedProteinLetter = D.modifiedProteinLetter;
   { // the Protenix lineage's CCD restype and CCD-ligand caps (featurise.h ccdRestype, isCcdLigandEnd)
-    const std::string lineage = D.base.empty() ? D.name : D.base;
-    o.ccdRestype = o.ccdLigandBackboneBonds = lineage == "protenix2" || lineage == "mol1" || lineage == "opendde";
+    o.ccdRestype = o.ccdLigandBackboneBonds = D.ccdRestype;
     o.typedQueryRow = o.ccdRestype && !D.unknownMasked;   // (this and the next: not checked against OpenDDE 2.0.0)
     o.ccdLigandRestype = o.typedQueryRow && args.option("template-slots").empty();   // (--template-slots: a training entry)
   }
@@ -1015,9 +1012,9 @@ inline Af3Export exportAf3(const Args& args) {
   // one, its own profile, single-sequence context and row deduplication (chai_msa.h)
   // Boltz-2 (and IntelliFold-2, its fork): their own MSA rows - and Boltz-2's per-cell msa_paired - as genuine Boltz-2 and
   // IntelliFold build them (boltz_pool.h)
-  const std::string familyIs = D.base.empty() ? D.name : D.base;   // (a variant's MSA is its family's - variants.h)
-  const bool if2Msa = familyIs == "intellifold2";
-  if ((familyIs == "boltz2" || if2Msa) && alignment.present) {
+  // (D.familyMsa: a variant's MSA is its family's - variants.h)
+  const bool if2Msa = D.familyMsa == "intellifold2";
+  if ((D.familyMsa == "boltz2" || if2Msa) && alignment.present) {
     auto seqs = splitOn(sequence, ':');
     std::vector<int> lengths, ids;
     for (size_t c = 0; c < seqs.size(); ++c)
@@ -1045,7 +1042,7 @@ inline Af3Export exportAf3(const Args& args) {
   }
   // Protenix-2, Mol-1 and OpenDDE: their own MSA rows, as genuine Protenix builds them (Mol-1's and OpenDDE's MSA code
   // is Protenix's, line for line) - species pairing, msa_pair_as_unpair (protenix_pool.h)
-  if ((familyIs == "protenix2" || familyIs == "mol1" || familyIs == "opendde") && alignment.present) {
+  if (D.familyMsa == "protenix" && alignment.present) {
     auto seqs = splitOn(sequence, ':');
     std::vector<int> lengths, ids;
     for (size_t c = 0; c < seqs.size(); ++c)
@@ -1078,7 +1075,7 @@ inline Af3Export exportAf3(const Args& args) {
     applyProtenixMsa(batch, chains);
   }
   // RoseTTAFold3: its own MSA rows and residue_is_paired, as atomworks builds them (rf3_pool.h)
-  if (familyIs == "rosettafold3" && alignment.present) {
+  if (D.familyMsa == "rosettafold3" && alignment.present) {
     auto seqs = splitOn(sequence, ':');
     std::vector<std::string> kinds;
     std::vector<int> lengths, ids;
@@ -1197,7 +1194,7 @@ inline Af3Export exportAf3(const Args& args) {
   // the trunk's rows a pass, drawn afresh each (msa_draw.h): AF3's num_msa 1024, or the family's own (dialect msaDepth:
   // OpenDDE's msa_depth 1280, config/data.py)
   const std::string stated = dialectRow(familyName).value("msaDepth");
-  const std::string depth = stated.empty() ? "1024" : stated;
+  const std::string depth = stated == "null" ? "1024" : stated;
   batch.numMsa = jsParseFloat(args.option("max-msa", depth));
   const auto sequencePositions = batch.residueIndex;
   batch.residueIndex = numberedResidues(batch, numbering.model);

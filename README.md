@@ -12,6 +12,17 @@ as a git submodule at `cpp/`, pinned to a commit of this repository.
   written without RDKit and gated against it.
 - `rfd4p/` - RFdiffusion-style design inputs; `af3/`, `bioemu2/` - host sources shared by the ports' builds.
 
+The featuriser's tables are this repository's, and data flows downstream only (af3-any-model, then the native ports,
+then the web):
+- `featurise/tables.inc` (conformers, the MSA alphabet, modified parents) and `featurise/dialects.inc` (every family's
+  conventions, one column a family; `variants.h` overrides a few cells for a variant) are edited here.
+  `python featurise/check_dialects.py <af3-any-model checkout>` holds every row named after a `model_config.py`
+  tuple to that tuple, importing it (af3-any-model's own Python environment).
+- `featurise/crosslinkers.inc` is generated from af3-any-model: `python -m alphafold3.common.crosslinks --export
+  crosslinkers.json` there, then `python3 featurise/gen_crosslinkers.py crosslinkers.json <commit>` (`--check` to
+  compare).
+- `featurise dump-tables` prints every table as JSON, which is how a downstream copy (colabfold-js's) is held to these.
+
 Build it through a port: `bash build.sh featurise` in colabfold-cuda or colabfold-metal (g++ -std=c++17 -O2
 -ffp-contract=off, no other dependency).
 

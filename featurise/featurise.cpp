@@ -31,6 +31,7 @@
 #include "templates.h"
 #include "inchi_order.h"
 #include "folding_output.h"
+#include "dump_tables.h"
 
 static int inputMain(int argc, char** argv, bool publish) {
   try {
@@ -487,6 +488,7 @@ int main(int argc, char** argv) {
   if (self == "chem-probe") return argc > 2 && !strcmp(argv[1], "canon-rank") ? canonRankMain(argv[2]) : chemMain();
   if (self == "fetch-weights" || self == "cf-fetch") return fetchMain(argc, argv);   // (the wheel's name for it)
   if (self == "msa-search") return msaMain(argc, argv);
-  fprintf(stderr, "featurise: run as af3-featurise, af2-featurise, ef2-featurise, bioemu2-featurise, resolve-templates, fetch-weights or msa-search (not %s)\n", self.c_str());
+  if (self == "dump-tables") return lf::dump::dumpTablesMain();         // (`featurise dump-tables`: dump_tables.h)
+  fprintf(stderr, "featurise: run as af3-featurise, af2-featurise, ef2-featurise, bioemu2-featurise, resolve-templates, fetch-weights, msa-search or dump-tables (not %s)\n", self.c_str());
   return 2;
 }
