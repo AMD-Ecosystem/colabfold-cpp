@@ -50,7 +50,7 @@ namespace lf::fetch {
 // featurise/check_blob_pins.py holds the table to Hugging Face: each file (and companion) the same bytes at the
 // revision as at its `since` - run it after moving either.
 inline const std::string AF3_ANY_MODEL = "https://huggingface.co/sokrypton/af3-any-model/resolve/";
-inline const std::string AF3_ANY_MODEL_REVISION = "43ae45d2be12a7832c4105858ddf92a6277d25b2";
+inline const std::string AF3_ANY_MODEL_REVISION = "e469ca1e7cb5c2fe0a86d80aeb873b2f4ded5438";
 inline const std::string AF3_ANY_MODEL_R2 = "98f787eacd6e49cdba88e044622773a8702f03fe";   // (a blob with no .source)
 struct BlobEntry { std::string name, file, since, companion = ""; };   // (companion: a file beside it, fetched with it)
 inline const std::vector<BlobEntry>& blobTable() {
@@ -73,7 +73,10 @@ inline const std::vector<BlobEntry>& blobTable() {
                            // OpenDDE-v2 (Aureka, the OpenDDE-v2 Community License; colabfold-jax converters/opendde.py)
                            opendde2 = "73fab36883c193147799069fe40ce9d3b7eb0b10",
                            af2 = "522ab4089e8ce7776f7aa023f337d6b0c312277a",
-                           rfd4pBlob = "43ae45d2be12a7832c4105858ddf92a6277d25b2";
+                           rfd4pBlob = "43ae45d2be12a7832c4105858ddf92a6277d25b2",
+                           // ESM3 Small Open (biohub/esm3-sm-open-v1, MIT) with its structure encoder, written by
+                           // colabfold-cuda's dev/tools/export_esm3.py; int8 in each block's four projections
+                           esm3 = "e469ca1e7cb5c2fe0a86d80aeb873b2f4ded5438";
   static const std::vector<BlobEntry> t = {
     {"af3", "alphafold3/af3.int8.bin.zst", r2},     // (Google DeepMind's: academic, non-commercial use, terms first)
     {"chai1", "chai1/chai1.int8.bin.zst", chaiRestraints},
@@ -93,6 +96,7 @@ inline const std::vector<BlobEntry>& blobTable() {
     // (ESMFold2-fast's ESM-C 300M and 600M, int8 as published - 1.6e-2 relRMS from the float model)
     {"esmc_300m", "lm/esmc_300m.bin.zst", ef2c4},
     {"esmc_600m", "lm/esmc_600m.bin.zst", ef2c4},
+    {"esm3", "lm/esm3.int8.bin.zst", esm3},       // (cf-plm --model=esm3-small; lm/esm3.bin.zst the float one)
     {"esmfold2", "esmfold2/esmfold2.int8.bin.zst", ef2Int8, "esmfold2/esmfold2.lm.npz"},
     {"esmfold2_fast", "esmfold2/esmfold2_fast.int8.bin.zst", ef2FastInt8, "esmfold2/esmfold2_fast.lm.npz"},
     // ESMFold2-fast 600M and 300M (Synthyra's releases, on ESM-C 600M and 300M): int8 as the 2.1 releases are, read
