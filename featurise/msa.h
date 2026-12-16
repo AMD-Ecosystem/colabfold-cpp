@@ -104,6 +104,11 @@ inline void validateA3mQuery(const std::string& text, const std::string& query, 
     throw std::runtime_error("MSA query is not its sequence");
 }
 
+// A trailing insertion would count toward the next chain's first column.
+inline void trimTrailingInsertions(std::string& row) {
+  while (!row.empty() && row.back() >= 'a' && row.back() <= 'z') row.pop_back();
+}
+
 // mergeRowAlignedChainA3ms: each chain's rows side by side, row k beside row k, a short one padded with gaps
 inline std::string mergeRowAlignedChainA3ms(const std::vector<std::string>& texts, bool anyLetter = false) {
   if (texts.empty()) throw std::runtime_error("at least one chain A3M is required");
@@ -115,6 +120,7 @@ inline std::string mergeRowAlignedChainA3ms(const std::vector<std::string>& text
   for (int row = 0; row < depth; ++row) {
     std::string label, parts;
     for (size_t c = 0; c < al.size(); ++c) {
+      trimTrailingInsertions(parts);
       parts += row < al[c].depth ? al[c].raw[row] : std::string(al[c].length, '-');
       if (row > 0) label += (c ? " " : "") + std::to_string(c + 1) + ":" + (row < al[c].depth ? al[c].descriptions[row] : "-");
     }
@@ -197,6 +203,7 @@ inline bool pairA3msBySpecies(const std::vector<std::string>& texts, bool anyLet
   for (auto& row : selected) {
     std::string parts, label;
     for (size_t c = 0; c < al.size(); ++c) {
+      trimTrailingInsertions(parts);
       parts += row[c] < 0 ? std::string(al[c].length, '-') : al[c].raw[row[c]];
       label += (c ? " " : "") + std::to_string(c + 1) + ":" + (row[c] < 0 ? std::string("-") : al[c].descriptions[row[c]]);
     }
