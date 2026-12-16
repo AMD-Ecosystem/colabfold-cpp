@@ -222,6 +222,8 @@ OUTPUT (for --out=fold.pdb)
   fold.pdb                        the structure (the best sample), B-factors pLDDT
   fold_confidences.json           per-atom pLDDT, PAE, contact probabilities (AlphaFold 3's layout)
   fold_summary_confidences.json   pTM, ipTM, per-chain scores, has_clash, ranking_score
+  fold_distogram.npy              with --save-distogram: the distogram head's probabilities (tokens x tokens x bins,
+                                  float32), as AlphaFold 3's --save_distogram writes them
   fold_sample<k>.*, fold_ranking_scores.csv   with several samples or seeds
   fold.a3m                        the searched alignment
 
@@ -244,6 +246,8 @@ PRECISION
 
 WEIGHTS
   --weights-dir=<dir>             where the weights are kept, and downloaded to when absent (default below)
+  --weights=<dir>                 the model's af3-any-model checkpoint, already on disk: nothing fetched
+  --esm-weights=<dir>             with --weights=: chai-1's ESM2 3B (lm/esm2), likewise
   --accept-model-terms=alphafold3  accept DeepMind's terms without the prompt
 
 A refusal is one line, 'Error: ...', and a nonzero exit. More: af3/README.md.
@@ -303,12 +307,15 @@ FOLD
   --frames=<dir>           each pass as it lands: pass-PP-of-NN.pdb and .json, pae-PP-of-NN.u8,
                            contacts-PP-of-NN.u8
   --relax                  (CUDA) AlphaFold 2's amber relax on the fold: <stem>_relaxed.pdb beside it
+  --save-embeddings  --save-distogram
 
 OUTPUT (for --out=fold.pdb)
   fold.pdb                        the structure, B-factors pLDDT
   fold_confidences.json           per-atom pLDDT, PAE, and (monomer models) contact probabilities
                                   (AlphaFold 3's layout)
   fold_summary_confidences.json   pTM, ipTM, mean pLDDT
+  fold_distogram.npy              with --save-distogram: the distogram head's probabilities (tokens x tokens x bins,
+                                  float32), as AlphaFold 3's --save_distogram writes them
   fold.a3m                        the searched alignment
 
 DIAGNOSTICS
@@ -324,6 +331,7 @@ PRECISION
 
 WEIGHTS
   --weights-dir=<dir>             where the weights are kept, and downloaded to when absent (default below)
+  --weights=<dir>                 the model's af3-any-model checkpoint, already on disk: nothing fetched
 
 A refusal is one line, 'Error: ...', and a nonzero exit. More: af2/README.md.
 )";
@@ -381,6 +389,8 @@ OUTPUT (for --out=fold.pdb)
   fold.pdb                        the structure, B-factors pLDDT
   fold_confidences.json           per-atom pLDDT, PAE, contact probabilities (AlphaFold 3's layout)
   fold_summary_confidences.json   pTM, ipTM, mean pLDDT
+  fold_distogram.npy              with --save-distogram: the distogram head's probabilities (tokens x tokens x bins,
+                                  float32), as AlphaFold 3's --save_distogram writes them
 
 MANY FOLDS
   --batch=<file>           every line "<out> <input flags>" in this one process: the weights uploaded once, each
@@ -402,6 +412,8 @@ PRECISION
 
 WEIGHTS
   --weights-dir=<dir>             where the weights are kept, and downloaded to when absent (default below)
+  --weights=<dir>                 the model's af3-any-model checkpoint, already on disk: nothing fetched
+  --esmc-weights=<dir>            with --weights=: its ESM-C tower (lm/esmc*), likewise
 
 A refusal is one line, 'Error: ...', and a nonzero exit. More: ef2/README.md.
 )";
@@ -471,6 +483,7 @@ PRECISION
 
 WEIGHTS
   --weights-dir=<dir>             where the weights are kept, and downloaded to when absent (default below)
+  --weights=<dir>                 the model's af3-any-model checkpoint, already on disk: nothing fetched
 
 A refusal is one line, 'Error: ...', and a nonzero exit. More: bioemu2/README.md.
 )";
@@ -508,6 +521,17 @@ static std::vector<std::string> ccdFlag(const Run& run) {
 static fetch::ModelWeights weightsFor(const Run& run, const std::string& port) {
   std::string owner = fetch::portOf(run.model);
   if (owner != port) throw std::runtime_error(run.model + " is folded by the " + owner + " binary, not the " + port + " one");
+  // --weights=<dir>: the model's checkpoint already on disk, nothing fetched (and the second model a port reads beside it
+  // by its own flag: ESMFold2's ESM-C tower --esmc-weights=, chai-1's ESM2 --esm-weights=)
+  if (const std::string given = run.args.option("weights"); !given.empty()) {
+    if (!run.args.option("weights-dir").empty())
+      throw std::runtime_error("--weights= names the weights, --weights-dir= where they are fetched: give one");
+    fetch::ModelWeights w{port, {given}};
+    for (const char* second : {"esmc-weights", "esm-weights"})
+      if (const std::string d = run.args.option(second); !d.empty()) w.dirs.push_back(d);
+    if (port == "ef2" && w.dirs.size() < 2) throw std::runtime_error("--weights= for ESMFold2 wants its ESM-C tower beside it: --esmc-weights=<dir>");
+    return w;
+  }
   // (several GPUs, a process each: one fetches while the others wait on the lock, then find the weights there)
   int lock = mgRank() >= 0 ? open((run.home + "/.localfold-fetch.lock").c_str(), O_CREAT | O_RDWR, 0644) : -1;
   if (lock >= 0) flock(lock, LOCK_EX);
@@ -750,8 +774,8 @@ static int af3(Run& run, int (*fold)(int, char**), const char* argv0) {
   if (cifInput) checkCifJobFlags(run.list, run.out, "af3");
   else if (!batch && !serve) checkNonCifFlags(run.list);
   fetch::ModelWeights w = weightsFor(run, "af3");
-  std::vector<std::string> foldArgs = {"--bundle=" + w.dirs[0], "--family=" + run.model};
-  if (w.dirs.size() > 1) foldArgs.push_back("--esm-bundle=" + w.dirs[1]);       // (chai-1's ESM2 3B)
+  std::vector<std::string> foldArgs = {"--weights=" + w.dirs[0], "--family=" + run.model};
+  if (w.dirs.size() > 1) foldArgs.push_back("--esm-weights=" + w.dirs[1]);       // (chai-1's ESM2 3B)
   foldArgs.push_back("--fold");
   for (auto& f : precisionFlag(run)) foldArgs.push_back(f);
   for (auto& f : without(run.foldFlags(), {"batch", "out"})) foldArgs.push_back(f);
@@ -794,12 +818,12 @@ static int af2(Run& run, int (*fold)(int, char**), const char* argv0) {
   else checkNonCifFlags(run.list);
   fetch::ModelWeights w = weightsFor(run, "af2");
   std::string bundle = w.dirs[0];
-  std::vector<std::string> foldArgs = {"--bundle=" + bundle};
+  std::vector<std::string> foldArgs = {"--weights=" + bundle};
   for (auto& f : precisionFlag(run)) foldArgs.push_back(f);
   std::string warm = af2WarmShape(run.args);
   if (!warm.empty()) foldArgs.push_back("--warm=" + warm);
   for (auto& f : run.foldFlags({"recycles"})) if (flagName(f) != "seed") foldArgs.push_back(f);   // (--seed: the alignment's)
-  std::vector<std::string> extra = {"--bundle=" + bundle};
+  std::vector<std::string> extra = {"--weights=" + bundle};
   for (auto& f : ccdFlag(run)) extra.push_back(f);
   return runSinglePort(run, "af2", cifInput, extra, foldArgs, fold, argv0, featuriseAf2Into);
 }
@@ -945,19 +969,19 @@ static int ef2(Run& run, int (*fold)(int, char**), const char* argv0) {
   std::string trunk = w.dirs[0], tower = w.dirs[1];
   // (the experimental tier zeroes the alignment's features and has no MSA encoder: an alignment there is read by
   // nothing, so it was refused above rather than dropped; the released ef2-fast reads its profile, ef2 also encodes it)
-  std::vector<std::string> foldArgs = {"--fold-bundle=" + trunk, "--esmc-bundle=" + tower};
+  std::vector<std::string> foldArgs = {"--weights=" + trunk, "--esmc-weights=" + tower};
   for (auto& f : precisionFlag(run)) foldArgs.push_back(f);
   if (!run.args.option("batch").empty()) {          // (--batch: the server's flags only - a line's own go to its job)
     if (!run.args.option("out").empty()) throw std::runtime_error("--batch names each fold's output on its line: no --out");
     for (auto& f : run.foldFlags()) if (flagName(f) != "batch" && !EF2_JOB_FLAGS.count(flagName(f))) foldArgs.push_back(f);
-    std::vector<std::string> extra = {"--fold-bundle=" + trunk};
+    std::vector<std::string> extra = {"--weights=" + trunk};
     for (auto& f : ccdFlag(run)) extra.push_back(f);
     return ef2Batch(run, foldArgs, extra, fold, argv0);
   }
   std::string warm = ef2WarmShape(run.args);
   if (!warm.empty()) foldArgs.push_back("--warm=" + warm);
   for (auto& f : run.foldFlags()) foldArgs.push_back(f);
-  std::vector<std::string> extra = {"--fold-bundle=" + trunk};
+  std::vector<std::string> extra = {"--weights=" + trunk};
   for (auto& f : ccdFlag(run)) extra.push_back(f);
   return runSinglePort(run, "ef2", cifInput, extra, foldArgs, fold, argv0, featuriseEsmfold2Into);
 }

@@ -3,7 +3,7 @@
 // extra rows each pass, the masked centres, nearest-centre assignment, cluster profiles; query-only-features.js for
 // the residue numbering and chain identity), one set a pass, and the atom37 template slots.
 //
-//   af2-featurise <out dir> (--bundle=<checkpoint dir> | --weights=<export dir>) (--job=<AF3 job> | --sequence=A:B)
+//   af2-featurise <out dir> --weights=<checkpoint or export dir> (--job=<AF3 job> | --sequence=A:B)
 //                 [--a3m=<one or one a chain> [--paired-a3m=...] | --search] [--recycles=3] [--max-msa=512]
 //                 [--max-extra=1024] [--seed=0] [--msa-mask=0.15] [--template-pad=zero|gap] [--template=<file>:<chain>[@<chain>][+...][,...]] [--template-search-chains=]
 #pragma once
@@ -23,6 +23,7 @@
 
 #include "af3_export.h"
 #include "checkpoint.h"
+#include "weights_dir.h"
 #include "jsmath.h"
 #include "search.h"
 #include "templates.h"
@@ -346,8 +347,10 @@ inline std::vector<std::string> af2TemplateSpecs(const Args& args) {
 
 inline Af2Export exportAf2(const Args& args) {
   Af2Export out;
-  std::string bundleDir = args.option("bundle"), weightsDir = args.option("weights");
-  if (bundleDir.empty() == weightsDir.empty()) throw std::runtime_error("--bundle=<checkpoint dir> or --weights=<export dir>");
+  // --weights= names af3-any-model's checkpoint or a float32 export (weights_dir.h; --bundle= its old name)
+  std::string bundleDir, weightsDir = args.option("weights");
+  if (weightsDir.empty()) throw std::runtime_error("--weights=<dir> is required");
+  if (!isFloat32Export(weightsDir)) std::swap(bundleDir, weightsDir);
   bool isMultimer;
   if (!bundleDir.empty()) {
     // af3-any-model's alphafold2/<model>.bin.zst: DeepMind's checkpoint, named by its model

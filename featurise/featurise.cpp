@@ -26,6 +26,7 @@
 #include <vector>
 
 #include "standalone.h"
+#include "weights_dir.h"
 #include "json.h"
 #include "search.h"
 #include "templates.h"
@@ -477,6 +478,7 @@ int main(int argc, char** argv) {
        (!strcmp(argv[1], "prepare-input") || !strcmp(argv[1], "finalize-output")))) && argc > 1) {
     self = argv[1]; --argc; ++argv;
   }
+  lf::canonicalWeightsArgs(argc, argv);   // (--bundle=, --fold-bundle=, ...: --weights='s old names, weights_dir.h)
   if (self == "prepare-input") return inputMain(argc, argv, false);
   if (self == "finalize-output") return inputMain(argc, argv, true);
   if (self == "af3-featurise") return af3Main(argc, argv);

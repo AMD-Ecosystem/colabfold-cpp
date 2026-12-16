@@ -36,6 +36,7 @@
 #include "../../featurise/zstd.h"
 #include "../../featurise/blob.h"
 #include "../../featurise/checkpoint.h"
+#include "../../featurise/weights_dir.h"
 #include "yaml.h"
 #include "contig.h"
 #include "selection.h"
@@ -1385,6 +1386,7 @@ string componentDefinitions(const vector<rfd4p::cif::Block>& blocks) {
 }
 
 int run(int argc, char** argv) {
+  lf::canonicalWeightsArgs(argc, argv);   // (--int8= and --bundle=: --weights='s old names)
   using lf::Json;
   using lf::parseJson;
   using rfd4p::Schedule;
@@ -1413,7 +1415,6 @@ int run(int argc, char** argv) {
       lf::setCcdCacheDir(a.substr(10));
     }
     else if (!a.compare(0, 10, "--weights=")) weightsDir = a.substr(10);
-    else if (!a.compare(0, 7, "--int8=")) int8Dir = a.substr(7);
     else if (!a.compare(0, 11, "--dump-cif=")) dumpCif = a.substr(11);
     else if (!a.compare(0, 8, "--split=")) splitAt = atoi(a.c_str() + 8);
     else if (a == "--realize") realize = true;
@@ -1862,6 +1863,8 @@ int run(int argc, char** argv) {
     return 0;
   }
 
+  // --weights= names af3-any-model's rfd4p/ (read as published) or a float32 export (export_weights.mjs)
+  if (!weightsDir.empty() && !lf::isFloat32ExportOrExit(weightsDir)) { int8Dir = weightsDir; weightsDir.clear(); }
   if (out.empty() || (weightsDir.empty() && int8Dir.empty()) || (specPath.empty() && !length)) {
     fprintf(stderr, "usage: rfd4p-featurise <out dir> --weights=<dir> "
                     "(--spec=<job.json> | --length=N) [--config=<config.json>] [--seed=N] "

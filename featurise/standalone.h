@@ -163,7 +163,8 @@ struct Run {
     std::vector<std::string> f;
     for (auto& a : list) {
       std::string n = flagName(a);
-      if (n == "model" || n == "weights-dir" || processFlags().count(n) || (inputFlags().count(n) && !alsoInput.count(n))) continue;
+      if (n == "model" || n == "weights-dir" || n == "weights" || n == "esmc-weights" || n == "esm-weights" ||   // (weightsFor)
+          processFlags().count(n) || (inputFlags().count(n) && !alsoInput.count(n))) continue;
       f.push_back(a);
     }
     return f;

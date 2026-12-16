@@ -4,7 +4,7 @@
 // it, and pdb.template - the page's PDB records with each atom's index where its coordinates go.
 //
 //   ef2-featurise <out dir> (--job=<AF3 job.json> | --sequence=<A:B> [--kinds= --ligands= --smiles= --modify=])
-//                      [--a3m=<one a protein chain>] [--fold-bundle=<dir>] [--max-msa=16384]
+//                      [--a3m=<one a protein chain>] [--weights=<dir>] [--max-msa=16384]
 #pragma once
 #include <cmath>
 #include <cstdlib>
@@ -18,6 +18,7 @@
 
 #include "af3_export.h"
 #include "checkpoint.h"
+#include "weights_dir.h"
 #include "jsmath.h"
 #include "pdb.h"
 
@@ -202,9 +203,9 @@ inline Esmfold2Export exportEsmfold2(const Args& args) {
   // the contact rule (contacts.js): per pair, how many distogram bins lie under its threshold
   {
     int bins = 128;
-    std::string bundle = args.option("fold-bundle");
+    std::string bundle = args.option("weights");   // (--fold-bundle=, its old name: weights_dir.h)
     // The native port also validates meta/contactBinsFor against the loaded distogram width.
-    if (!bundle.empty()) bins = esmfold2BlobBins(bundle);
+    if (!bundle.empty() && !isFloat32Export(bundle)) bins = esmfold2BlobBins(bundle);
     if (bins != 128 && bins != 64) throw std::runtime_error("a " + std::to_string(bins) + "-bin distogram: only 128 (2-52) and 64 (AF3's) are known");
     auto klass = [&](int t) {
       if (molType[t] == MOL_NONPOLYMER) return 1;

@@ -49,7 +49,7 @@ def main():
 
         def export(*args, model="monomer", reject=None):
             with tempfile.TemporaryDirectory(dir=root) as out:
-                result = subprocess.run([binary, out, f"--bundle={root / model}", "--recycles=0", *args],
+                result = subprocess.run([binary, out, f"--weights={root / model}", "--recycles=0", *args],
                                         capture_output=True, text=True)
                 if reject:
                     assert result.returncode and reject in result.stderr, result.stderr
