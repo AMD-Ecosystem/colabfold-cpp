@@ -81,7 +81,7 @@ inline void rigidAlign(std::vector<float>& x, const std::vector<float>& target, 
   rigidAlign(x.data(), target.data(), w.data(), n);
 }
 
-#ifdef __CUDACC__
+#if defined(__CUDACC__) || defined(__HIPCC__)
 // (x and the target float in the samplers; train-of3's rollout aligns its float64 positions onto the denoiser's answer)
 template <typename TX, typename TT>
 __global__ void __launch_bounds__(256)
